@@ -1,0 +1,42 @@
+# ─────────────────────────────────────────────
+# Whole-system test with live Binance data (see tests/e2e/README.md)
+#
+# Always start the stack through tests/e2e/e2e.sh: it adds this file, never
+# recreates kafka (no volume: recreating it drops every retained message), and
+# stops the Spark job if it is not writing to the e2e paths.
+#
+# Every writer is redirected to its own place, so the real tables are not touched:
+#   Delta       s3a://crypto-lake/e2e/lakehouse   (checkpoints s3a://crypto-lake/e2e/checkpoints)
+#   MongoDB     database crypto_analytics_e2e
+# Kafka topics are shared (raw-ohlcv carries real data anyway).
+# Alerts go only to a local webhook sink; no email is sent.
+# ─────────────────────────────────────────────
+
+services:
+  spark-unified-job:
+    environment:
+      DELTA_BASE_PATH: s3a://crypto-lake/e2e/lakehouse
+      SPARK_CHECKPOINT_BASE: s3a://crypto-lake/e2e/checkpoints
+      MONGO_DB: crypto_analytics_e2e
+
+  alert-api:
+    environment:
+      MONGO_DB: crypto_analytics_e2e
+
+  dashboard:
+    environment:
+      MONGO_DB: crypto_analytics_e2e
+
+  # Receives the alert webhooks and writes each one to tests/e2e/out/webhook.jsonl
+  # (same image as the alert services; also used by "e2e.sh measure")
+  webhook-sink:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.alert-engine
+    container_name: crypto-webhook-sink
+    command: [ "python", "/e2e/webhook_sink.py" ]
+    user: root
+    volumes:
+      - ./tests/e2e:/e2e
+    networks:
+      - crypto-net

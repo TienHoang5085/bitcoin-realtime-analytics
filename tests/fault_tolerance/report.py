@@ -10,7 +10,7 @@ from datetime import datetime
 lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
 started, rows = {}, []
 for line in lines:
-    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ \[\w+\] UnifiedStreaming - (Processing batch (\d+)|Batch (\d+) complete)", line)
+    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ \[\w+\] UnifiedStreaming [-–] (Processing batch (\d+)|Batch (\d+) complete)", line)
     if not m:
         continue
     at = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S")

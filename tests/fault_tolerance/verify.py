@@ -16,7 +16,8 @@ from spark.utils.spark_session import delta_path
 
 spark = SparkSession.builder.appName("ft-verify").getOrCreate()
 spark.sparkContext.setLogLevel("ERROR")
-assert "/ft/" in delta_path("gold", "ohlcv"), "not an ft path"
+MARKER = os.environ.get("FT_PATH_MARKER", "/ft/")  # e2e test passes "/e2e/"
+assert MARKER in delta_path("gold", "ohlcv"), f"not a {MARKER} path"
 read = lambda layer: spark.read.format("delta").load(delta_path(layer, "ohlcv")).coalesce(4)  # noqa: E731
 b, s, g = read("bronze").cache(), read("silver").cache(), read("gold").cache()
 KEY, GKEY = job.CANDLE_KEY, job.GOLD_KEY
