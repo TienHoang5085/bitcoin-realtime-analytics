@@ -28,15 +28,25 @@ Mục tiêu: chạy **cả chuỗi** Binance → Ingestion → Kafka → Spark �
 5. Lần đầu, `e2e.sh up` phải build 5 image (Ingestion, Alert, Dashboard), mất khoảng 5–10 phút và cần internet.
 6. Chạy mọi lệnh trong **Git Bash**, tại thư mục gốc của repo.
 7. Đồng bộ giờ máy (PowerShell Admin): `net start w32time; w32tm /resync /force`.
+8. Cắm sạc, tắt chế độ Sleep (Settings → System → **Power & battery** trên Windows 11, **Power & sleep** trên Windows 10; đặt Sleep là **Never**) và không gập máy trong suốt buổi chạy.
 
 ## Phân vai
 
+Một người chạy được cả buổi. Mọi địa chỉ `localhost` và lệnh `docker` chỉ dùng được trên máy đang chạy hệ thống.
+
+**Trong buổi chạy: Hoàng làm một mình**
+- Chạy các lệnh theo lịch (nên đặt báo thức), ghi giờ thật vào bảng kết quả.
+- Chụp ảnh theo mục "Ảnh cần chụp", **xong trước lệnh `finish`**.
+- Sau mỗi sự cố, xem Dashboard (http://localhost:8501) vài phút. Nến không lên lại thì báo nhóm ngay.
+- Cuối buổi chạy `measure`, rồi nén `tests/e2e/out/` cùng ảnh chụp gửi nhóm.
+
+**Sau buổi chạy: đọc lại log trong `tests/e2e/out/`**
+
 | Người | Việc |
 |---|---|
-| **Hoàng** (chủ trì) | Chạy các lệnh theo lịch, ghi giờ thật vào bảng kết quả |
-| **Hải Minh** | Theo dõi Ingestion, nhất là ở sự cố F1: WebSocket có kết nối lại không, backfill có bù chỗ trống không. Lệnh xem log: `docker logs -f crypto-ingestion-service` |
-| **Dương** | Theo dõi Dashboard (http://localhost:8501) và MinIO Console (http://localhost:9001); chụp ảnh |
-| **Nam** | Theo dõi Spark (http://localhost:8082 và log `docker logs -f crypto-spark-unified`); chạy `measure` và viết phần kết quả |
+| **Hải Minh** | Đọc `logs/crypto-ingestion-service.log`, nhất là quanh F1: WebSocket có kết nối lại không, backfill có bù chỗ trống không |
+| **Nam** | Đọc `logs/crypto-spark-unified.log` và `spark-report.txt` (thời gian batch, lỗi, chạy lại sau F3); viết phần kết quả |
+| **Dương** | Xem lại ảnh Dashboard và MinIO, đưa vào báo cáo |
 
 ## Lịch chạy (T = lúc chạy `up`)
 
@@ -45,8 +55,8 @@ Mục tiêu: chạy **cả chuỗi** Binance → Ingestion → Kafka → Spark �
 | T+0 | `tests/e2e/e2e.sh up` | Lần đầu, Spark xử lý dữ liệu cũ còn trong Kafka và dữ liệu backfill trước, nên vài batch đầu sẽ lâu |
 | T+0 | Mở **terminal thứ hai**: `tests/e2e/e2e.sh probe`, để chạy suốt buổi | File `tests/e2e/out/probe.csv` tăng thêm dòng mỗi 30 giây |
 | T+10 | `tests/e2e/e2e.sh rule` | In ra `e2e rules: 1`. Khoảng 5–10 phút sau, `tests/e2e/out/webhook.jsonl` có dòng đầu tiên |
-| T+10 → T+30 | Không làm gì (mốc so sánh). Dương chụp Dashboard, Spark Master UI có worker, MinIO | Dashboard: chọn BTCUSDT, khung 5m, thấy nến mới |
-| **T+30** | `tests/e2e/e2e.sh fault ingestion 300` (lệnh chờ 5 phút rồi tự bật lại) | Hải Minh: lúc bật lại, log có kết nối lại WebSocket và backfill không |
+| T+10 → T+30 | Không làm gì (mốc so sánh). Chụp Dashboard, Spark Master UI có worker, MinIO | Dashboard: chọn BTCUSDT, khung 5m, thấy nến mới |
+| **T+30** | `tests/e2e/e2e.sh fault ingestion 300` (lệnh chờ 5 phút rồi tự bật lại) | Lúc bật lại, Dashboard có nến mới trở lại (log Ingestion đọc sau) |
 | **T+60** | `tests/e2e/e2e.sh fault kafka` | Ingestion và Spark có tự kết nối lại không, có lỗi kéo dài không |
 | **T+90** | `tests/e2e/e2e.sh fault spark` | Spark chạy lại từ checkpoint |
 | **T+120** | `tests/e2e/e2e.sh fault all` (dừng hết 60 giây, rồi bật lại theo thứ tự) | Tất cả phục hồi mà không ai phải can thiệp |
@@ -93,7 +103,9 @@ Mọi sự cố đều được ghi giờ vào `tests/e2e/out/events.log`. Nếu
 | Cảnh báo: Kafka / MongoDB / webhook, độ trễ p95 | | |
 
 ## Ảnh cần chụp cho báo cáo
-- Dashboard (BTCUSDT 5m, có chỉ báo).
+Chụp **trước lệnh `finish`**, vì lệnh này tắt Dashboard và Spark. Bộ ảnh đầu chụp ở T+10 → T+30.
+
+- Dashboard (BTCUSDT 5m, có chỉ báo). Chụp thêm một ảnh sau F4 để thấy hệ thống đã phục hồi.
 - Spark Master UI có worker và ứng dụng đang chạy.
 - Spark UI: trang Structured Streaming (http://localhost:4040 nếu cổng đó đang mở).
 - MinIO Console, thư mục `crypto-lake/e2e/lakehouse`.
