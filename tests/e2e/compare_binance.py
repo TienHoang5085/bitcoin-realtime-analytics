@@ -35,16 +35,24 @@ def read_time(name, default=None):
 
 start = read_time("start_time.txt")
 end = read_time("end_time.txt", datetime.now(timezone.utc))
+# No candle can be expected after ingestion was stopped on purpose ("FINISH stop ingestion")
+try:
+    for line in open("/e2e/out/events.log", encoding="utf-8"):
+        if "FINISH stop ingestion" in line:
+            end = min(end, datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")) + timedelta(minutes=1))
+            break
+except FileNotFoundError:
+    pass
 first = (start + timedelta(minutes=1)).replace(second=0, microsecond=0)
 last = (end - timedelta(minutes=3)).replace(second=0, microsecond=0)   # last candle surely closed and processed
 print(f"RESULT binance window {first:%Y-%m-%d %H:%M} -> {last:%H:%M} UTC")
 
 
-def klines(symbol):
+def klines(symbol, interval="1m", step_ms=60_000):
     rows, cursor = [], int(first.timestamp() * 1000)
     stop = int(last.timestamp() * 1000)
     while cursor <= stop:
-        query = f"/api/v3/klines?symbol={symbol}&interval=1m&startTime={cursor}&endTime={stop}&limit=1000"
+        query = f"/api/v3/klines?symbol={symbol}&interval={interval}&startTime={cursor}&endTime={stop}&limit=1000"
         for base in BASES:
             try:
                 with urllib.request.urlopen(base + query, timeout=20) as resp:
@@ -57,7 +65,7 @@ def klines(symbol):
         if not batch:
             break
         rows += batch
-        cursor = batch[-1][0] + 60_000
+        cursor = batch[-1][0] + step_ms
         time.sleep(0.2)
     return {
         datetime.fromtimestamp(k[0] / 1000, tz=timezone.utc).replace(tzinfo=None): {
@@ -97,5 +105,22 @@ for symbol in SYMBOLS:
         for minute in missing[:20]:
             print(f"MISSING {symbol} {minute:%H:%M} bronze closed={held.get((minute, True), 0)} "
                   f"unclosed={held.get((minute, False), 0)}")
+# Gold 5m against Binance's own 5m candles: a lost 1m candle makes the window wrong even
+# though it is consistent with Bronze, so verify.py cannot see it.
+gold = spark.read.format("delta").load(delta_path("gold", "ohlcv")).filter("timeframe = '5m'")
+for symbol in SYMBOLS:
+    truth5 = {k: v for k, v in klines(symbol, "5m", 300_000).items()
+              if k >= first.replace(tzinfo=None) and k + timedelta(minutes=5) <= last.replace(tzinfo=None) + timedelta(minutes=1)}
+    stored5 = {r.window_start: r for r in gold.filter((F.col("symbol") == symbol)
+                                                      & (F.col("window_start") >= F.lit(first.replace(tzinfo=None)))).collect()}
+    wrong = []
+    for start5, ref in sorted(truth5.items()):
+        row = stored5.get(start5)
+        diff = ["window missing"] if row is None else [
+            f for f in FIELDS if abs(float(row[f]) - ref[f]) > max(1e-6, abs(ref[f]) * 1e-6)]
+        if diff:
+            wrong.append((start5, diff))
+    print(f"RESULT gold 5m vs Binance {symbol}: {len(truth5)} windows compared, {len(wrong)} wrong"
+          + (f" {[(f'{w:%H:%M}', d) for w, d in wrong[:4]]}" if wrong else ""))
 print(f"RESULT binance all symbols: missing {total_missing}, values differ {total_bad}")
 spark.stop()

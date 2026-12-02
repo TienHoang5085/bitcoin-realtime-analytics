@@ -86,21 +86,34 @@ Mọi sự cố đều được ghi giờ vào `tests/e2e/out/events.log`. Nếu
 - `trigger_count` có thể bị cộng hai lần, vì cả Spark và `alert-api` đều cập nhật.
 - Nếu Spark dừng đúng lúc đang gửi cảnh báo, cảnh báo có thể lặp.
 
-## Bảng ghi kết quả (điền sau buổi chạy)
+## Kết quả buổi chạy 2026-12-02 23:14 → 2026-12-03 02:04 (giờ VN)
 
-| Hạng mục | Kết quả | Ghi chú |
+Chạy trên máy Nam (15,2 GB RAM), một worker. Các mốc dưới là giờ UTC.
+
+| Hạng mục | Kết quả | Đạt |
 |---|---|---|
-| Thời gian chạy (giờ thật) | | |
-| Độ trễ Gold 5m p50 / p95 / max | | |
-| Nến thiếu so với Binance, theo coin | | |
-| Sai giá trị so với Binance | | |
-| `verify.py` | | |
-| Thời gian batch Spark (trung bình / lớn nhất) | | |
-| F1: độ cũ lớn nhất, thời gian phục hồi, backfill có bù không | | |
-| F2 | | |
-| F3 | | |
-| F4 | | |
-| Cảnh báo: Kafka / MongoDB / webhook, độ trễ p95 | | |
+| Thời gian | 2 giờ 50 phút (16:14 → 19:04), 4 sự cố đúng lịch | ✅ |
+| Độ trễ Gold 5m khi không sự cố | p50 133 giây, lớn nhất 140 giây | ✅ (dưới 3 phút) |
+| Độ trễ Gold 5m kể cả lúc sự cố | p95 209 giây, lớn nhất 317 giây (khung 16:40, trong F1) | |
+| Nến 1 phút so với Binance | 168 nến mỗi coin, **thiếu 1 (18:14)**, 0 thừa, 0 giá trị sai | ❌ 1 nến |
+| Gold 5m so với Binance | 33 khung mỗi coin, **1 khung sai (18:10)** do thiếu nến 18:14 | ❌ |
+| `verify.py` (tính lại từ Bronze) | Silver 34.056, Gold 9.890, MongoDB 9.890: 0 dòng lệch, 0 bản trùng ở Bronze | ✅ |
+| Thời gian batch Spark | 85 batch, trung bình 50 giây, lớn nhất 104 giây | ✅ (dưới 2 phút) |
+| F1 kill Ingestion 5 phút | Độ cũ lớn nhất 236 giây; backfill bù đủ 30 nến | ✅ |
+| F2 khởi động lại Kafka | Không ảnh hưởng đáng kể (độ cũ lớn nhất 145 giây) | ✅ |
+| F3 kill job Spark 60 giây | Độ cũ lớn nhất 248 giây, tự phục hồi | ✅ |
+| F4 dừng toàn bộ | Độ cũ lớn nhất 314 giây, tự phục hồi, **mất nến 18:14** | ⚠️ |
+| Cảnh báo | 26 ở Kafka, 26 webhook nhận được; độ trễ p50 3,9 giây, p95 5,3 giây | ✅ |
+| Dữ liệu thật | Không đổi | ✅ |
+
+**Lỗi tìm được**
+1. **Ngắt dưới 2 phút thì mất nến.** `ingestion/startup_backfill.py` bỏ qua backfill nếu khoảng ngắt dưới 120 giây, vì cho rằng WebSocket sẽ lo. Ở F4, log ghi "Gap is only 101 seconds (< 2 min). No backfill needed", nhưng WebSocket không gửi lại nến đã đóng. Kết quả là mất nến 18:14 của cả 5 coin. Nguyên nhân này **chưa giải thích được** các khoảng thiếu dài của ngày 25/11 (ví dụ 09:02–09:10).
+2. **Thiếu một nến làm Gold sai mà không ai báo.** Khung 18:10 có `close`, `volume`, `trade_count` sai ở cả 5 coin. `verify.py` không thấy vì nó tính lại từ chính Bronze; chỉ so với Binance mới lộ.
+3. **Cảnh báo đếm hai lần.** `trigger_count` = 52 cho 26 cảnh báo, `alert_events` có 52 bản (26 từ Spark, 26 từ `alert-api`).
+4. **Trang History của Dashboard bị crash** (`pyarrow requires NumPy 2.0`) khi có cảnh báo.
+5. `Ingestion` ghi lỗi vô hại khi tắt: `scheduler.shutdown` bị gọi hai lần.
+
+**Cách đọc số đo:** độ trễ tính đến lúc Spark tính xong Gold (`aggregated_at`), chưa gồm vài giây ghi vào MongoDB. Chu kỳ trigger 2 phút là phần lớn của độ trễ.
 
 ## Ảnh cần chụp cho báo cáo
 Chụp **trước lệnh `finish`**, vì lệnh này tắt Dashboard và Spark. Bộ ảnh đầu chụp ở T+10 → T+30.

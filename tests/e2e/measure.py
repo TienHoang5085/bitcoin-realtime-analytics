@@ -3,7 +3,7 @@
 1. Gold freshness: for each 5m window that closed during the test,
    latency = aggregated_at - window_end (time from candle close to data in MongoDB),
    and how many expected windows are present.
-2. Freshness over time from out/probe.csv, around each fault in out/events.log.
+2. Freshness (time since Gold was last written) from out/probe.csv, around each fault in out/events.log.
 3. Alert chain: rule triggers, Kafka alert-events, MongoDB alert_events, webhooks received,
    and the delay from trigger to webhook.
 """
@@ -43,6 +43,9 @@ def pct(values, q):
 
 start = ts(read("start_time.txt"))
 end = ts(read("end_time.txt", datetime.now(timezone.utc).isoformat()))
+for line in (read("events.log", "") or "").splitlines():
+    if "FINISH stop ingestion" in line:  # nothing is expected after ingestion was stopped on purpose
+        end = min(end, ts(line.split()[0]))
 print(f"RESULT window {start:%Y-%m-%d %H:%M} -> {end:%H:%M} UTC ({(end - start).total_seconds() / 3600:.2f} h)")
 db = MongoClient(os.environ["MONGO_URI"])[os.environ["MONGO_DB"]]
 
@@ -60,6 +63,7 @@ for symbol in SYMBOLS:
     docs = list(db.gold_ohlcv.find({"symbol": symbol, "timeframe": "5m",
                                     "window_start": {"$gte": first.replace(tzinfo=None),
                                                      "$lt": last_end.replace(tzinfo=None)}}))
+    docs = [d for d in docs if ts(d["window_start"]) in set(expected)]  # skip the window still open
     have = {ts(d["window_start"]) for d in docs}
     lat = [(ts(d["aggregated_at"]) - ts(d["window_end"])).total_seconds() for d in docs if d.get("aggregated_at")]
     all_lat += lat
@@ -79,23 +83,23 @@ probe = []
 if os.path.exists(os.path.join(OUT, "probe.csv")):
     with open(os.path.join(OUT, "probe.csv"), encoding="utf-8") as f:
         for row in csv.DictReader(f):
-            if row.get("latest_window_end"):
+            if row.get("latest_aggregated_at") and ts(row["probe_utc"]) <= end:  # when Gold was last written
                 at = ts(row["probe_utc"])
-                probe.append((at, (at - ts(row["latest_window_end"])).total_seconds()))
+                probe.append((at, (at - ts(row["latest_aggregated_at"])).total_seconds()))
 if probe:
     stale = [s for _, s in probe]
-    print(f"RESULT freshness (now - newest BTCUSDT 5m window_end): median={statistics.median(stale):.0f}s "
-          f"max={max(stale):.0f}s over {len(probe)} probes (normal is 0-300s plus latency)")
+    print(f"RESULT freshness (now - last time Gold was written): median={statistics.median(stale):.0f}s "
+          f"max={max(stale):.0f}s over {len(probe)} probes (normal is under about 180s)")
     for at, text in events:
         if text.startswith("F") and " START " in text:
             after = [(p, s) for p, s in probe if at <= p <= at + timedelta(minutes=25)]
             if after:
                 worst = max(after, key=lambda x: x[1])
-                back = next((p for p, s in after if p > worst[0] and s <= 420), None)
+                back = next((p for p, s in after if p > worst[0] and s <= 240), None)
                 print(f"RESULT fault {text.split(' START ')[0]} at {at:%H:%M:%S}: worst staleness {worst[1]:.0f}s "
-                      f"at {worst[0]:%H:%M}, back under 7 min at {back:%H:%M} " if back else
+                      f"at {worst[0]:%H:%M}, back under 4 min at {back:%H:%M} " if back else
                       f"RESULT fault {text.split(' START ')[0]} at {at:%H:%M:%S}: worst staleness {worst[1]:.0f}s "
-                      f"at {worst[0]:%H:%M}, not back under 7 min within 25 min")
+                      f"at {worst[0]:%H:%M}, not back under 4 min within 25 min")
 else:
     print("RESULT freshness: no probe.csv (run 'e2e.sh probe' during the test)")
 
