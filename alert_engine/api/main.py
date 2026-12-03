@@ -168,20 +168,8 @@ async def dispatch_notification(event: AlertEvent, request: Request):
 
     channels = rule_doc.get("notification_channels", [])
 
-    # Record event in MongoDB for audit
-    event_doc = event.dict()
-    event_doc["dispatched_at"] = datetime.utcnow()
-    event_doc["channels"]      = channels
-    await db["alert_events"].insert_one(event_doc)
-
-    # Update rule trigger stats
-    await db["alert_rules"].update_one(
-        {"rule_id": event.rule_id},
-        {
-            "$set":  {"last_triggered_at": datetime.utcnow()},
-            "$inc":  {"trigger_count": 1},
-        },
-    )
+    # The Spark job already stored the event in alert_events and updated the rule's
+    # trigger stats (its cooldown check needs them), so nothing is written here.
 
     # Forward to notification service
     async with httpx.AsyncClient(timeout=10) as client:
