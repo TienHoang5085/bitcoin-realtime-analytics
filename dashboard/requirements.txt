@@ -5,5 +5,7 @@ pymongo==4.6.1
 httpx==0.27.0
 pandas==2.0.3
 numpy==1.24.4
+# st.dataframe needs pyarrow; newer releases require NumPy 2
+pyarrow==14.0.2
 python-dotenv==1.0.0
 
