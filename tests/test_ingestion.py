@@ -400,3 +400,112 @@ class TestReconnectBackoff:
     def test_backoff_grows_while_connection_keeps_failing(self):
         delays = self._run(connects=False)
         assert delays == sorted(delays) and delays[-1] > delays[0]
+
+
+# ─────────────────────────────────────────────
+# Gap fill (candles lost while the service or the WebSocket was down)
+# ─────────────────────────────────────────────
+
+from datetime import timedelta
+
+from ingestion import binance_ws_producer as ws_module
+from ingestion import startup_backfill
+
+
+class _FakeRESTProducer:
+    """Records the requested range instead of calling Binance."""
+    calls = []
+    fail = False
+
+    def __init__(self, symbols, interval, start_date, end_date):
+        type(self).calls.append((symbols, start_date, end_date))
+        self._total_produced = 10
+
+    async def run(self):
+        if type(self).fail:
+            raise RuntimeError("no network")
+
+
+@pytest.fixture
+def fake_rest(monkeypatch):
+    _FakeRESTProducer.calls, _FakeRESTProducer.fail = [], False
+    monkeypatch.setattr("ingestion.binance_rest_producer.BinanceRESTProducer", _FakeRESTProducer)
+    return _FakeRESTProducer
+
+
+class TestStartupBackfill:
+    def _run(self, monkeypatch, last_active):
+        monkeypatch.setattr(startup_backfill, "read_last_active_timestamp", lambda: last_active)
+        return asyncio.run(startup_backfill.run_startup_backfill(["BTCUSDT"]))
+
+    def test_gap_under_two_minutes_is_backfilled(self, monkeypatch, fake_rest):
+        """Regression: a 101 s outage lost the candle that closed during it."""
+        last_active = datetime.now(tz=timezone.utc) - timedelta(seconds=101)
+        assert self._run(monkeypatch, last_active) == 10
+        _, start, end = fake_rest.calls[0]
+        assert start <= last_active.replace(second=0, microsecond=0)
+        assert end > last_active
+
+    def test_range_starts_before_the_candle_running_at_shutdown(self):
+        t = datetime(2026, 12, 2, 18, 14, 8, tzinfo=timezone.utc)
+        assert startup_backfill.gap_fill_start(t) == datetime(2026, 12, 2, 18, 13, tzinfo=timezone.utc)
+
+    def test_failure_is_reported(self, monkeypatch, fake_rest):
+        fake_rest.fail = True
+        assert self._run(monkeypatch, datetime.now(tz=timezone.utc) - timedelta(minutes=5)) == -1
+
+    def test_marker_follows_received_data(self, monkeypatch):
+        written = []
+        monkeypatch.setattr(startup_backfill, "write_last_active_timestamp", written.append)
+        seen = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
+        startup_backfill.HeartbeatWriter(last_seen=lambda: seen).stop()
+        assert written == [seen]
+
+
+class TestReconnectGapFill:
+    def test_every_connection_refetches_since_last_kline(self, monkeypatch):
+        """After a reconnect the gap starts at the last kline, not at the reconnect time."""
+        fills, connections = [], []
+
+        class FakeSocket:
+            def __init__(self, messages):
+                self.messages = messages
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def __aiter__(self):
+                return self._iterate()
+
+            async def _iterate(self):
+                for m in self.messages:
+                    yield m
+                await asyncio.sleep(0.05)   # let the gap-fill task run, then "server closes"
+                if len(connections) == 2:
+                    producer._stop = True
+
+        with patch("ingestion.binance_ws_producer.Producer"):
+            producer = BinanceWebSocketProducer(["BTCUSDT"])
+        monkeypatch.setattr(ws_module, "GAP_FILL_DELAY_SECONDS", 0)
+        monkeypatch.setattr(ws_module, "WS_RECONNECT_INITIAL_DELAY", 0)
+        monkeypatch.setattr(ws_module, "fill_gap", lambda symbols, since, interval: fills.append(since))
+
+        def connect(url, **kwargs):
+            connections.append(url)
+            return FakeSocket([json.dumps(SAMPLE_KLINE_EVENT)])
+
+        monkeypatch.setattr(ws_module.websockets, "connect", connect)
+        old = datetime(2026, 12, 2, 18, 0, tzinfo=timezone.utc)
+        producer._last_kline_at = old
+        asyncio.run(producer._run_with_backoff())
+
+        assert len(connections) == 2 and len(fills) == 2
+        assert fills[0] == old
+        assert fills[1] > old          # the kline of the first connection moved it forward
+
+    def test_gap_fill_never_raises(self, fake_rest):
+        fake_rest.fail = True
+        assert startup_backfill.fill_gap(["BTCUSDT"], datetime.now(tz=timezone.utc)) == 0

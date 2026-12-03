@@ -69,9 +69,15 @@ class HeartbeatWriter:
     This ensures the marker always reflects the last time the service was running.
     """
 
-    def __init__(self):
+    def __init__(self, last_seen=None):
+        """`last_seen` returns the time of the last received kline. Without it the
+        marker would advance while the WebSocket is down and hide the gap."""
+        self._last_seen = last_seen
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _write(self):
+        write_last_active_timestamp(self._last_seen() if self._last_seen else None)
 
     def start(self):
         """Start the heartbeat writer in a daemon thread."""
@@ -85,13 +91,43 @@ class HeartbeatWriter:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5)
         # Write one final timestamp
-        write_last_active_timestamp()
+        self._write()
         logger.info("Heartbeat writer stopped. Final timestamp saved.")
 
     def _run(self):
         while not self._stop_event.is_set():
-            write_last_active_timestamp()
+            self._write()
             self._stop_event.wait(timeout=HEARTBEAT_INTERVAL)
+
+
+def gap_fill_start(last_seen: datetime) -> datetime:
+    """First candle to refetch: one minute before the minute of `last_seen`.
+
+    The candle running at `last_seen` and the one that had just closed may both
+    have been lost, so both are fetched again (Spark deduplicates by candle).
+    """
+    return last_seen.replace(second=0, microsecond=0) - timedelta(minutes=1)
+
+
+def fill_gap(symbols: list[str], last_seen: datetime, interval: str = "1m") -> int:
+    """Refetch the candles since `last_seen` from REST and send them to Kafka.
+
+    Runs its own event loop, so call it from a worker thread: the Kafka flush at
+    the end blocks and must not stall the WebSocket. Never raises.
+    """
+    now = datetime.now(tz=timezone.utc)
+    start = max(gap_fill_start(last_seen), now - timedelta(hours=MAX_BACKFILL_HOURS))
+    try:
+        from ingestion.binance_rest_producer import BinanceRESTProducer
+
+        producer = BinanceRESTProducer(symbols=symbols, interval=interval, start_date=start, end_date=now)
+        asyncio.run(producer.run())
+        logger.info("Gap fill %s -> %s UTC: %d records sent to Kafka.",
+                    start.strftime("%Y-%m-%d %H:%M"), now.strftime("%H:%M:%S"), producer._total_produced)
+        return producer._total_produced
+    except Exception as exc:
+        logger.error("Gap fill failed: %s", exc, exc_info=True)
+        return 0
 
 
 async def run_startup_backfill(symbols: list[str], interval: str = "1m") -> int:
@@ -99,7 +135,7 @@ async def run_startup_backfill(symbols: list[str], interval: str = "1m") -> int:
     Detect the gap between last active timestamp and now, then backfill
     using Binance REST API → Kafka.
 
-    Returns the number of records backfilled.
+    Returns the number of records backfilled, or -1 when it failed.
     """
     last_active = read_last_active_timestamp()
     now = datetime.now(tz=timezone.utc)
@@ -111,14 +147,10 @@ async def run_startup_backfill(symbols: list[str], interval: str = "1m") -> int:
         )
         last_active = now - timedelta(minutes=5)
 
+    # Every gap is backfilled, however short: the WebSocket never resends a candle
+    # that closed while the service was down.
+    last_active = gap_fill_start(last_active)
     gap_seconds = (now - last_active).total_seconds()
-
-    # Skip if gap is tiny (< 2 minutes — WebSocket would cover this)
-    if gap_seconds < 120:
-        logger.info(
-            "Gap is only %.0f seconds (< 2 min). No backfill needed.", gap_seconds
-        )
-        return 0
 
     # Safety: cap the backfill range
     max_gap = timedelta(hours=MAX_BACKFILL_HOURS)
@@ -178,4 +210,4 @@ async def run_startup_backfill(symbols: list[str], interval: str = "1m") -> int:
     except Exception as exc:
         logger.error("Startup backfill failed: %s", exc, exc_info=True)
         logger.info("Continuing with WebSocket stream despite backfill failure...")
-        return 0
+        return -1
