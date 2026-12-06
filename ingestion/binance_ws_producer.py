@@ -34,6 +34,7 @@ from ingestion.kafka_config import (
     SUPPORTED_SYMBOLS,
 )
 from ingestion.kafka_utils import produce_with_retry
+from ingestion.startup_backfill import fill_gap
 from ingestion.validation import (
     is_valid_timestamp_ms,
     validate_book_ticker,
@@ -55,6 +56,8 @@ logger = logging.getLogger("BinanceWSProducer")
 STATS_LOG_EVERY: int = 10_000
 # Độ dài tối đa của raw payload khi ghi vào log
 RAW_LOG_MAX_CHARS: int = 300
+# Wait after connecting before refetching missed candles from REST
+GAP_FILL_DELAY_SECONDS: float = 2.0
 
 
 def _ms_to_iso(ms: int) -> str:
@@ -220,7 +223,7 @@ class BinanceWebSocketProducer:
     then pushes parsed messages to Kafka with exponential-backoff reconnect.
     """
 
-    def __init__(self, symbols: List[str], interval: str = "1m"):
+    def __init__(self, symbols: List[str], interval: str = "1m", last_seen: Optional[datetime] = None):
         self.symbols:   List[str] = [s.upper() for s in symbols]
         self.interval:  str       = interval
         self.producer:  Producer  = Producer(PRODUCER_CONFIG)
@@ -230,6 +233,9 @@ class BinanceWebSocketProducer:
         self._dropped_count: int  = 0   # could not be queued in Kafka
         self._error_count:   int  = 0   # bad JSON / unexpected errors
         self._connected:     bool = False
+        # Last time a kline arrived; candles since then are refetched on (re)connect
+        self._last_kline_at: datetime = last_seen or datetime.now(tz=timezone.utc)
+        self._gap_fills: set = set()    # keeps references to the running tasks
 
         # Validate symbols
         invalid = [s for s in self.symbols if s not in SUPPORTED_SYMBOLS]
@@ -298,12 +304,24 @@ class BinanceWebSocketProducer:
             return
 
         self._msg_count += 1
+        if event_type == "kline":
+            self._last_kline_at = datetime.now(tz=timezone.utc)
 
         # Poll every 100 messages to trigger delivery callbacks
         if self._msg_count % 100 == 0:
             self.producer.poll(0)
         if self._msg_count % STATS_LOG_EVERY == 0:
             self._log_stats()
+
+    # ── Gap fill ──────────────────────────────────────────────────────────────
+    async def _fill_gap(self, last_seen: datetime):
+        """Refetch from REST the candles that closed while the socket was down.
+
+        Binance does not replay missed events after a reconnect. Runs after the
+        connection is up, so a candle closing meanwhile is delivered by the socket.
+        """
+        await asyncio.sleep(GAP_FILL_DELAY_SECONDS)   # let REST publish the last candle
+        await asyncio.to_thread(fill_gap, self.symbols, last_seen, self.interval)
 
     # ── WebSocket loop ────────────────────────────────────────────────────────
     async def _listen(self, url: str):
@@ -316,6 +334,9 @@ class BinanceWebSocketProducer:
         ) as ws:
             self._connected = True
             logger.info("WebSocket connected. Streaming %s ...", self.symbols)
+            task = asyncio.create_task(self._fill_gap(self._last_kline_at))
+            self._gap_fills.add(task)
+            task.add_done_callback(self._gap_fills.discard)
             async for raw_msg in ws:
                 if self._stop:
                     break
@@ -367,6 +388,11 @@ class BinanceWebSocketProducer:
             delay = min(delay * WS_RECONNECT_MULTIPLIER, WS_RECONNECT_MAX_DELAY)
 
     # ── Public API ────────────────────────────────────────────────────────────
+    @property
+    def last_kline_at(self) -> datetime:
+        """When the last kline arrived (not merely when the process was alive)."""
+        return self._last_kline_at
+
     def stop(self):
         """Signal the producer to stop."""
         logger.info("Stop signal received.")

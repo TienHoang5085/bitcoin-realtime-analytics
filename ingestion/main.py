@@ -25,8 +25,8 @@ import sys
 from ingestion.binance_ws_producer import BinanceWebSocketProducer
 from ingestion.scheduler import create_scheduler
 from ingestion.startup_backfill import (
+    read_last_active_timestamp,
     run_startup_backfill,
-    write_last_active_timestamp,
     HeartbeatWriter,
 )
 
@@ -46,22 +46,26 @@ async def main():
     # ── Step 1: Startup Backfill ─────────────────────────────────────────────
     # Detect the gap since last shutdown and backfill missing data
     logger.info("Phase 1/3: Running startup backfill to fill any data gaps...")
+    last_active = read_last_active_timestamp()
     backfilled = await run_startup_backfill(
         symbols=DEFAULT_SYMBOLS,
         interval="1m",
     )
     if backfilled > 0:
         logger.info("Startup backfill produced %d records.", backfilled)
-    else:
+    elif backfilled == 0:
         logger.info("No gap detected or no data to backfill.")
+
+    # If the startup backfill failed, the gap fill after connecting covers the whole gap
+    producer = BinanceWebSocketProducer(
+        symbols=DEFAULT_SYMBOLS, interval="1m",
+        last_seen=last_active if backfilled < 0 else None,
+    )
 
     # ── Step 2: Start Heartbeat Writer ────────────────────────────────────────
     # Keeps updating the "last active" marker file so we know when we went down
-    heartbeat = HeartbeatWriter()
+    heartbeat = HeartbeatWriter(last_seen=lambda: producer.last_kline_at)
     heartbeat.start()
-
-    # Write an initial timestamp now that we're live
-    write_last_active_timestamp()
 
     # ── Step 3: Start APScheduler (background thread) ────────────────────────
     scheduler = create_scheduler()
@@ -69,8 +73,6 @@ async def main():
     logger.info("APScheduler started with %d jobs.", len(scheduler.get_jobs()))
 
     # ── Step 4: Start WebSocket producer ─────────────────────────────────────
-    producer = BinanceWebSocketProducer(symbols=DEFAULT_SYMBOLS, interval="1m")
-
     # Graceful shutdown
     loop = asyncio.get_running_loop()
 
