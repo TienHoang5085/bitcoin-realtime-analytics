@@ -1,0 +1,164 @@
+% !TEX program = xelatex
+% Khung báo cáo IT4931. Biên dịch: latexmk -xelatex main.tex
+% Mỗi chương nằm trong chapters/, mỗi người sửa file của mình để tránh đè nhau.
+\documentclass[12pt,a4paper]{report}
+\usepackage{iftex}
+\ifXeTeX
+  \usepackage{fontspec}
+  \setmainfont{Times New Roman}
+\else
+  \usepackage[utf8]{vietnam}
+\fi
+
+% Việt hóa các tiêu đề mặc định
+\renewcommand{\chaptername}{Chương}
+\renewcommand{\contentsname}{Mục lục}
+\renewcommand{\listfigurename}{Danh sách hình vẽ}
+\renewcommand{\listtablename}{Danh sách bảng}
+\renewcommand{\tablename}{Bảng}
+\renewcommand{\figurename}{Hình}
+\renewcommand{\bibname}{Tài liệu tham khảo}
+\renewcommand{\appendixname}{Phụ lục}
+
+\usepackage[top=2cm, bottom=2cm, left=3cm, right=2cm]{geometry}
+\usepackage{graphicx}
+\usepackage{titlesec}
+\usepackage{hyperref}
+\usepackage{indentfirst}
+\usepackage{setspace}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usetikzlibrary{arrows.meta,positioning}
+
+\onehalfspacing
+\emergencystretch=3em
+\graphicspath{{figures/}}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+% Tiêu đề chương giống báo cáo IT4930
+\titleformat{\chapter}[display]
+  {\normalfont\bfseries\huge\centering}{\chaptertitlename\ \thechapter}{10pt}{\Huge}
+\titlespacing*{\chapter}{0pt}{-20pt}{20pt}
+
+% Trình bày mã nguồn
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.97,0.97,0.97}
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{blue}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showstringspaces=false,
+    tabsize=2
+}
+\lstset{style=mystyle}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+
+% ---------------------------------------------------------------------------
+% Gợi ý cho người viết (chữ xám). Khi nộp, đổi \hiengoiytrue thành \hiengoiyfalse
+% để ẩn hết gợi ý, rồi tìm "\goiy" để chắc không còn sót.
+% ---------------------------------------------------------------------------
+\newif\ifhiengoiy
+\hiengoiytrue
+\newcommand{\goiy}[1]{\ifhiengoiy\leavevmode{\color{gray}\small\itshape [Gợi ý: #1]}\par\fi}
+
+% Một bài học ở chương 5: vấn đề, cách đã thử, giải pháp, kết quả, điểm rút ra
+\newcommand{\baihoc}[6]{%
+  \section{#1}
+  \subsection*{Mô tả vấn đề} #2
+  \subsection*{Cách tiếp cận đã thử} #3
+  \subsection*{Giải pháp cuối cùng} #4
+  \subsection*{Kết quả} #5
+  \subsection*{Điểm rút ra} #6
+}
+
+\begin{document}
+
+% ===========================================================================
+% TRANG BÌA
+% ===========================================================================
+\begin{titlepage}
+    \begin{center}
+        {\large ĐẠI HỌC BÁCH KHOA HÀ NỘI} \\[1mm]
+        {\large TRƯỜNG CÔNG NGHỆ THÔNG TIN VÀ TRUYỀN THÔNG}
+
+        \vspace{1cm}
+        \includegraphics[width=4cm]{logo_bachkhoa.jpg}
+        \vspace{1cm}
+
+        {\large \textbf{Lưu trữ và xử lý dữ liệu lớn - IT4931}} \\
+        \vspace{1mm}
+        \rule{0.9\textwidth}{0.4pt} \\[3mm]
+        {\Large \textbf{BÁO CÁO BÀI TẬP LỚN}}
+
+        \vspace{0.8cm}
+        {\LARGE \textbf{TÊN ĐỀ TÀI: \\[2mm] HỆ THỐNG THU THẬP, XỬ LÝ VÀ PHÂN TÍCH DỮ LIỆU TIỀN MÃ HÓA THỜI GIAN THỰC TỪ BINANCE}}
+
+        \vspace{1.3cm}
+        \begin{flushleft}
+            \begin{tabularx}{\textwidth}{l X}
+                \textbf{Giảng viên hướng dẫn:} & TS. ................ \\
+                \textbf{Mã học phần:}          & IT4931 \\
+                \textbf{Mã lớp:}               & ................ \\
+                \textbf{Nhóm thực hiện:}       & Nhóm ... \\
+                \textbf{Danh sách sinh viên:}  & ................ (Hoàng) --- MSSV \\
+                                               & ................ (Hải Minh) --- MSSV \\
+                                               & Hoàng Ngọc Nam --- 20235172 \\
+                                               & ................ (Dương) --- MSSV \\
+            \end{tabularx}
+        \end{flushleft}
+
+        \vfill
+        {\large Hà Nội, tháng 12 năm 2026}
+    \end{center}
+\end{titlepage}
+
+\pagenumbering{roman}
+\tableofcontents
+\newpage
+\pagenumbering{arabic}
+
+\input{chapters/01_bai_toan}
+\input{chapters/02_kien_truc}
+\input{chapters/03_trien_khai}
+\input{chapters/04_kiem_thu}
+\input{chapters/05_bai_hoc}
+\input{chapters/06_ket_luan}
+
+\appendix
+\input{chapters/phu_luc}
+
+% Chỉ liệt kê tài liệu thật sự dùng; trích trong bài bằng \cite{...}. Hoàng tổng hợp.
+\begin{thebibliography}{9}
+\bibitem{spark} Apache Software Foundation. \textit{Structured Streaming Programming Guide}, Spark 3.5.2. \url{https://spark.apache.org/docs/3.5.2/structured-streaming-programming-guide.html}
+\bibitem{delta} Delta Lake. \textit{Delta Lake Documentation}, phiên bản 3.2.0. \url{https://docs.delta.io/}
+\bibitem{kafka} Apache Software Foundation. \textit{Apache Kafka Documentation}. \url{https://kafka.apache.org/documentation/}
+\bibitem{binance} Binance. \textit{Binance Spot API Documentation} (WebSocket Streams, Market Data Endpoints). \url{https://developers.binance.com/docs/binance-spot-api-docs}
+\bibitem{medallion} Databricks. \textit{What is the medallion lakehouse architecture?} \url{https://docs.databricks.com/en/lakehouse/medallion.html}
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,77 @@
+% Chương 2. Người viết: Hoàng (mục 2.1), mỗi người mô tả thiết kế phần mình. Khoảng 6 trang.
+\chapter{KIẾN TRÚC VÀ THIẾT KẾ}
+
+\section{Kiến trúc tổng thể}
+\goiy{Vẽ lại sơ đồ cho khớp với code hiện tại; chỉ vẽ thành phần có chạy thật. Hình dưới là sơ đồ của nhóm trước (\texttt{ArchitectureImage/overall.png}), cần thay. Kèm một đoạn mô tả luồng: Binance $\rightarrow$ Ingestion $\rightarrow$ Kafka $\rightarrow$ Spark (Bronze, Silver, Gold) $\rightarrow$ Delta Lake trên MinIO và MongoDB $\rightarrow$ Dashboard, Alert.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{kien_truc_cu.png}
+\caption{Kiến trúc tổng thể (tạm dùng sơ đồ cũ, cần vẽ lại)}
+\label{fig:kien-truc}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Công nghệ sử dụng}
+\label{tab:cong-nghe}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{3.4cm} X}
+\toprule
+\textbf{Tầng} & \textbf{Công nghệ} & \textbf{Vai trò} \\
+\midrule
+Thu thập     & Python, WebSocket, REST & Nhận nến thời gian thực, lấy bù khi mất kết nối \\
+Hàng đợi     & Kafka 7.7.1 (KRaft, 1 broker) & Tách nguồn dữ liệu khỏi tầng xử lý \\
+Xử lý        & Spark 3.5.2 Structured Streaming & Bronze, Silver, Gold, đánh giá luật cảnh báo \\
+Lưu trữ      & Delta Lake 3.2.0 trên MinIO; MongoDB & Lưu trữ lâu dài; phục vụ Dashboard \\
+Phục vụ      & Streamlit, FastAPI & Dashboard, API luật cảnh báo, gửi thông báo \\
+Triển khai   & Docker Compose & Chạy toàn bộ hệ thống \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Tầng thu thập dữ liệu và Kafka}
+\goiy{Hải Minh. Ba stream WebSocket, REST lấy bù, các topic Kafka (\texttt{raw-ohlcv}, \texttt{raw-crypto-ticks}, \texttt{raw-orderbook}, \texttt{alert-events}), số partition, khóa message.}
+
+\section{Tầng xử lý và Lakehouse}
+Tầng xử lý theo kiến trúc Medallion~\cite{medallion}: dữ liệu đi qua ba tầng Bronze, Silver và Gold, mỗi tầng sạch hơn và gần nhu cầu sử dụng hơn tầng trước. Cả ba tầng lưu dưới dạng bảng Delta Lake~\cite{delta} trên MinIO; Gold còn được ghi sang MongoDB để Dashboard đọc nhanh.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=7mm,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=10mm, minimum width=22mm, font=\small},
+    arr/.style={-{Latex[length=2mm]}, thick}
+]
+\node[box] (kafka) {Kafka\\\texttt{raw-ohlcv}};
+\node[box, right=of kafka] (bronze) {Bronze\\message thô};
+\node[box, right=of bronze] (silver) {Silver\\nến 1 phút};
+\node[box, right=of silver] (gold) {Gold\\5m đến 1d};
+\node[box, below=8mm of gold] (mongo) {MongoDB\\\texttt{gold\_ohlcv}};
+\node[box, below=8mm of silver] (alert) {Đánh giá\\luật cảnh báo};
+\node[box, below=8mm of bronze] (events) {Kafka\\\texttt{alert-events}};
+\draw[arr] (kafka) -- (bronze);
+\draw[arr] (bronze) -- (silver);
+\draw[arr] (silver) -- (gold);
+\draw[arr] (gold) -- (mongo);
+\draw[arr] (gold) -- (alert);
+\draw[arr] (alert) -- (events);
+\end{tikzpicture}
+\caption{Luồng xử lý của job Spark: ba tầng chạy tuần tự trong một lần \texttt{foreachBatch}}
+\label{fig:spark-flow}
+\end{figure}
+
+\paragraph{Một job cho cả ba tầng.} Spark đọc topic \texttt{raw-ohlcv} bằng Structured Streaming~\cite{spark}, mỗi 2 phút gom một micro-batch (tối đa 50.000 message). Trong hàm \texttt{foreachBatch}, batch lần lượt đi qua Bronze, Silver, Gold rồi đánh giá luật cảnh báo. Gom cả ba tầng vào một job giúp Silver và Gold luôn được tính từ đúng batch vừa ghi vào Bronze, và vị trí đọc Kafka chỉ nằm ở một checkpoint duy nhất.
+
+\paragraph{Bronze} giữ nguyên message nhận từ Kafka (kể cả nến chưa đóng và bản trùng), kèm topic, partition và offset để truy vết về dữ liệu gốc. Mỗi batch ghi một lần, và nếu batch phải chạy lại thì không ghi trùng.
+
+\paragraph{Silver} là nến 1 phút đã đóng, mỗi nến đúng một dòng, kèm chỉ báo kỹ thuật. Chỉ báo cần các nến đứng trước nên mỗi batch đọc thêm 100 nến lịch sử của từng coin để làm ngữ cảnh.
+
+\paragraph{Gold} là nến của từng khung thời gian (5 phút, 15 phút, 1 giờ, 4 giờ, 1 ngày) tổng hợp từ Silver. Chỉ báo của Gold được tính trên chính các nến của khung đó (ví dụ MA7 của khung 1 giờ là trung bình 7 giờ), không dùng lại chỉ báo của nến 1 phút.
+
+\paragraph{Ghi bằng \texttt{MERGE}.} Silver và Gold được ghi vào Delta bằng \texttt{MERGE} theo khóa nến (Silver: coin, khung, thời điểm mở nến; Gold: coin, khung, thời điểm bắt đầu cửa sổ), còn MongoDB dùng upsert theo cùng khóa. Nhờ vậy việc xử lý lại một batch cho cùng kết quả và không tạo dòng trùng, đây là cơ sở cho khả năng chịu lỗi ở mục~\ref{sec:chiu-loi-spark}.
+
+\paragraph{Cụm Spark.} Spark chạy ở chế độ Standalone gồm một Master và một Worker (2 core), driver được cấp 512 MB; có thể thêm worker ở máy khác. Ngoài job streaming còn ba job batch chạy theo yêu cầu, mô tả ở mục~\ref{sec:batch}.
+
+\section{Tầng phục vụ và cảnh báo}
+\goiy{Dương (MongoDB, Dashboard), Hoàng (cảnh báo). Luồng cảnh báo: alert-api lưu luật $\rightarrow$ Spark đánh giá trên Gold $\rightarrow$ topic \texttt{alert-events} $\rightarrow$ alert-consumer $\rightarrow$ notification-service $\rightarrow$ webhook hoặc email.}

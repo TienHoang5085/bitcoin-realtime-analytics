@@ -1,0 +1,177 @@
+% Chương 4. Nam ghép, mỗi người bổ sung phần mình. Khoảng 6 trang.
+% Các số trong bảng đã kiểm chứng; nguồn: bao_cao_spark_tuan3.md, tests/fault_tolerance/README.md, tests/e2e/README.md.
+\chapter{KIỂM THỬ VÀ ĐÁNH GIÁ}
+
+Mọi lần kiểm thử đều chạy trên đường dẫn MinIO, checkpoint, topic Kafka và database MongoDB riêng, nên không làm thay đổi dữ liệu thật. Tiêu chí đạt là không mất dữ liệu, không trùng, và khớp với số tính lại độc lập từ Bronze hoặc từ Binance.
+
+\section{Độ đúng của dữ liệu}
+Cách đối chiếu: một script độc lập (không dùng code của job Spark) tính lại Silver và Gold từ Bronze, rồi so từng dòng với bảng do job ghi ra. Trước khi sửa, cách này tìm ra các lỗi ở bảng~\ref{tab:loi-cu}; số liệu đo trên dữ liệu thật của pipeline cũ.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các lỗi mức cao tìm thấy ở pipeline cũ}
+\label{tab:loi-cu}
+\begin{tabularx}{\textwidth}{L{0.9cm} X X}
+\toprule
+\textbf{Mã} & \textbf{Lỗi} & \textbf{Đo được} \\
+\midrule
+L1 & Silver ghi lại cả dòng lịch sử chỉ dùng để tính chỉ báo & Một message xuất hiện tới 6 lần \\
+L2 & Chỉ báo không có đủ nến lịch sử & 255 dòng không có nến liền trước (đúng ra chỉ 5) \\
+L3 & Không lọc nến chưa đóng, không loại trùng & 53.437 trên 235.970 nến bị lặp, tối đa 62 dòng một nến \\
+L4 & Gold tính trên một phần dữ liệu rồi ghi đè & 224 nến vô lý (giá mở hoặc đóng ngoài khoảng thấp--cao) \\
+L5 & Khởi động lại làm ghi trùng Bronze & 8.201 message ghi hai lần \\
+L6 & MongoDB tạo document mới thay vì cập nhật & 3.268 khóa trùng, tối đa 40 bản \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Sau khi sửa, nhóm chạy lại cả chuỗi (Ingestion, Kafka, cụm Spark, MinIO, MongoDB) với cả 5 coin ở đường dẫn riêng. Kết quả ở bảng~\ref{tab:do-dung}.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Đối chiếu dữ liệu sau khi sửa}
+\label{tab:do-dung}
+\begin{tabularx}{\textwidth}{X L{6cm}}
+\toprule
+\textbf{Kiểm tra} & \textbf{Kết quả} \\
+\midrule
+Bronze (33.684 dòng) & Đủ cột truy vết, 0 cặp partition/offset trùng \\
+Silver so với nến đã đóng trong Bronze & 18.816 / 18.816, 0 dòng lệch ở giá, khối lượng và 8 chỉ báo \\
+Gold so với số tính lại & 5.480 / 5.480 khung, 0 nến vô lý, 0 dòng lệch \\
+MongoDB so với Delta Gold & 5.480 document cho 5.480 khóa, khớp; index duy nhất \\
+Nến 1 phút so với Binance (chạy 2 giờ 50 phút) & 168 nến mỗi coin, thiếu 1, 0 sai giá trị \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Chỉ báo theo khung (lỗi L7) được kiểm riêng trên dữ liệu Bronze thật của BTCUSDT từ 10/10 đến 11/11/2026 (63.446 dòng, chạy 5 batch): 13.603 / 13.603 khung Gold, giá, khối lượng, VWAP và các chỉ báo đều khớp phép tính một lần trên cả chuỗi. Ví dụ khung 1 giờ lúc 17:00 ngày 11/11 có \texttt{ma7} bằng 74.003,58, đúng bằng trung bình 7 giờ, trong khi cách cũ (7 phút) cho 74.529,05.
+
+Giới hạn của phép kiểm: việc so chỉ báo giữa chạy chia batch và chạy một lần chỉ xác nhận chia batch không làm sai kết quả, không kiểm chứng công thức. Nến đến muộn và chen vào giữa chuỗi không làm tính lại chỉ báo của các nến sau nó. Ngoài ra, ngày 25/11 mỗi coin thiếu 21--22 nến 1 phút vì Bronze chỉ nhận được bản chưa đóng của các phút đó và Spark không đưa nến chưa đóng vào Silver; nguyên nhân nằm trước Spark.
+
+\section{Khả năng chịu lỗi}
+Ba nhóm thử sự cố được gộp ở bảng~\ref{tab:chiu-loi}: sự cố tầng lưu trữ, cụm hai laptop, và sự cố khi chạy trọn hệ thống.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Kết quả thử sự cố}
+\label{tab:chiu-loi}
+\begin{tabularx}{\textwidth}{L{5.2cm} X}
+\toprule
+\textbf{Sự cố} & \textbf{Kết quả} \\
+\midrule
+MongoDB tắt, MinIO tắt, kill Spark driver & Batch được chạy lại; Silver 960/960, Gold 278/278, 0 dòng lệch \\
+Kill worker, ngắt Wi-Fi laptop 2, kill driver (2 laptop) & 13.500 / 13.500 message, 0 trùng \\
+Khởi động lại Spark Master (2 laptop) & Job treo đến khi khởi động lại driver; Master không có recovery mode \\
+Kill Ingestion, restart Kafka, kill Spark, dừng toàn bộ & Tự phục hồi; dữ liệu cũ nhất 314 giây \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Sự cố tầng lưu trữ.} Môi trường riêng gồm topic \texttt{l10-test} và dữ liệu giả của 2 coin, 4 đợt, mỗi đợt 720 message, job chạy code thật với chu kỳ 10 giây. Khi tắt MongoDB giữa batch, batch báo lỗi sau khoảng 70 giây, truy vấn khởi động lại sau 30 giây và chạy lại đúng batch đó khi MongoDB bật lại. Khi tắt MinIO khoảng 15 phút ngay sau khi Bronze ghi xong, batch không báo lỗi mà chờ (thư viện S3 tự thử lại) rồi chạy tiếp khoảng 1 phút sau khi MinIO bật lại. Khi kill Spark ngay sau khi ghi Bronze, batch được chạy lại từ đầu và hoàn tất. Sau cả ba sự cố, Bronze đủ 2.880 / 2.880 message và 0 cặp partition/offset trùng (có 2 batch bị chạy lại sau khi Bronze đã ghi); Silver 960 / 960 nến; Gold 278 / 278 khung; MongoDB 278 document khớp Gold. Trước khi sửa, batch ở sự cố đầu tiên bị bỏ qua: Delta có dữ liệu nhưng MongoDB thiếu, còn checkpoint vẫn tiến lên. Cần lưu ý khi MinIO tắt thì pipeline chỉ đứng chờ chứ không báo lỗi, nên muốn phát hiện sớm phải theo dõi thời gian batch.
+
+\paragraph{Cụm hai laptop.} Cụm Spark Standalone chạy trên hai máy cùng mạng Wi-Fi: laptop 1 chạy Kafka, MinIO, MongoDB, Master, Worker 1 và driver; laptop 2 chạy Worker 2. Job streaming thật chạy trên dữ liệu riêng (topic \texttt{ft-test}), mỗi phút đưa vào 300 message, tổng cộng 13.500 message. Sáu kịch bản ở bảng~\ref{tab:k1-k6}.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Thử sự cố trên cụm hai laptop}
+\label{tab:k1-k6}
+\begin{tabularx}{\textwidth}{L{0.8cm} L{3.6cm} X}
+\toprule
+\textbf{Mã} & \textbf{Sự cố} & \textbf{Phục hồi} \\
+\midrule
+K1 & Không có & Task chia ra hai máy (68\% / 32\%), batch 34--44 giây \\
+K2 & Kill Worker 2 & Phát hiện sau khoảng 2 giây; việc dở chuyển sang laptop 1, batch không chậm; Worker 2 quay lại có executor mới \\
+K3 & Tắt Wi-Fi laptop 2 khoảng 3 phút & Driver phát hiện sau 38 giây, Master sau 76 giây; task dở chạy lại trên laptop 1; Worker 2 tự đăng ký lại khi có mạng \\
+K4 & Kill Worker 1 & Tính lại shuffle đã mất; chạy tiếp chỉ trên laptop 2, batch 107 giây \\
+K5 & Kill rồi bật lại Master & \textbf{Không tự phục hồi}: Master mới không có trạng thái nên ra lệnh kill executor của ứng dụng, batch sau treo \\
+K6 & Khởi động lại driver & Chạy lại batch đang treo từ checkpoint, tiếp tục bình thường \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Sau cả sáu kịch bản, Bronze vẫn đủ 13.500 / 13.500 message, không trùng; Silver, Gold và MongoDB khớp 100\% với số tính lại từ Bronze. Hạn chế: laptop 1 vẫn là điểm lỗi duy nhất (Kafka một broker, MinIO, MongoDB, Master, driver), Master không có recovery mode (K5), và tải thử còn nhỏ.
+
+\section{Hiệu năng}
+Ở bản cũ, thời gian mỗi batch tăng dần theo thời gian chạy và dài hơn chu kỳ 2 phút. Đo lại trên cụm đúng cấu hình \texttt{docker-compose.yml} (driver 512 MB, một worker 2 core), mỗi phút đưa vào 300 message, chạy 22 batch; bản cũ đo hai lần. Kết quả ở bảng~\ref{tab:hieu-nang}.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Thời gian batch và bộ nhớ driver trước và sau khi sửa}
+\label{tab:hieu-nang}
+\begin{tabularx}{\textwidth}{X L{4.2cm} L{3.4cm}}
+\toprule
+\textbf{Chỉ số} & \textbf{Trước khi sửa} & \textbf{Sau khi sửa} \\
+\midrule
+Thời gian batch & 25 giây, tăng dần đến 253 giây & 25--33 giây, không tăng \\
+Heap driver sau GC & Tăng đến 488 / 494 MB; một lần hết bộ nhớ ở phút thứ 20 & 134--210 MB, phẳng \\
+Thời gian GC mỗi 2 phút & Đến 113 giây & 1--2 giây \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Sau lần chạy, Silver (19.036 nến), Gold (5.540 khung) và MongoDB (5.540 document) vẫn khớp 100\% với số tính lại từ Bronze, Bronze không trùng. Trên cụm hai laptop (K1), batch mất 34--44 giây. Khi chạy trọn hệ thống với dữ liệu Binance thật, 85 batch có thời gian trung bình 50 giây và lớn nhất 104 giây, trong khi chu kỳ là 2 phút. Độ trễ từ lúc nến 5 phút đóng đến khi Gold khung này tính xong có trung vị 133 giây và lớn nhất 140 giây, cùng bậc với chu kỳ micro-batch 2 phút cộng thời gian tính một batch.
+
+Hạn chế: đây vẫn là một máy, một worker, tải theo nhịp thời gian thực của 5 coin, chưa thử tải lớn hơn. Sau khi giảm lịch sử lưu, giao diện Spark chỉ xem được 100 job gần nhất.
+
+\section{Xử lý batch và hiệu năng truy vấn}
+Dữ liệu lịch sử gồm 5 coin, nến 1 phút từ 1/11/2025 đến 31/10/2026: 2.628.000 nến, không thiếu, không trùng. Job \texttt{load\_history.py} nạp vào Delta trong 132 giây (khoảng 19.900 nến/giây, Spark local 2 core). Job \texttt{batch\_analytics.py} chạy 123 giây; ba bảng kết quả khớp hoàn toàn với phép tính lại độc lập bằng pandas từ file gốc (sai lệch lớn nhất $10^{-15}$). Một số kết quả: tương quan lợi nhuận theo giờ giữa BTC và ETH là 0,89, thấp nhất là cặp BNB--XRP với 0,75; BTC và ETH được giao dịch nhiều nhất lúc 21--22 giờ (giờ Việt Nam), mỗi giờ khoảng 7\% khối lượng cả ngày.
+
+Bảng~\ref{tab:truy-van} so sánh thời gian bốn truy vấn trên ba cách bố trí file.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Thời gian truy vấn trên 3 cách bố trí file (cụm Spark 1 worker, 2 core; trung vị 3 lần chạy)}
+\label{tab:truy-van}
+\begin{tabularx}{\textwidth}{X C{2.6cm} C{2.6cm} C{2.6cm}}
+\toprule
+\textbf{Truy vấn} & \textbf{A: nhiều file nhỏ} & \textbf{B: sau OPTIMIZE} & \textbf{C: theo coin, Z-order} \\
+\midrule
+Số file / dung lượng                   & 14.489 / 214 MB & 1.825 / 148 MB & 5 / 117 MB \\
+1 coin, 1 ngày                         & 0,41 s & 0,29 s & 0,36 s \\
+OHLC theo ngày, 5 coin, cả năm          & 147,8 s & 24,1 s & 0,79 s \\
+Tương quan BTC--ETH 1 tháng (join)      & 4,4 s & 1,2 s & 0,64 s \\
+Quét toàn bộ (đếm, tổng khối lượng)     & 150,6 s & 20,5 s & 0,40 s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Cách A mô phỏng nhiều lần ghi nhỏ (8 file mỗi ngày mỗi coin); cách B là A sau \texttt{OPTIMIZE}, có bố cục giống Silver hiện tại (một partition mỗi coin mỗi ngày); cách C chia partition theo coin rồi \texttt{OPTIMIZE ZORDER BY (open\_time)}. Truy vấn hẹp (một coin, một ngày) nhanh ở cả ba cách nhờ bỏ qua partition và thống kê min/max của Delta. Truy vấn quét rộng phụ thuộc mạnh vào số file: \texttt{OPTIMIZE} giảm thời gian khoảng 6--7 lần (A so với B), còn cách C nhanh hơn B khoảng 30--50 lần.
+
+Các bảng thật hiện có file rất nhỏ: Bronze 445 file (trung bình 64 KB), Silver 440 file (139 KB), Gold 917 file (17 KB). Hướng cải thiện là chia partition theo coin (hoặc theo tháng) và chạy \texttt{OPTIMIZE} định kỳ. Về time travel, phiên bản trước \texttt{OPTIMIZE} (v0) vẫn đọc được và cả hai phiên bản đều có 2.628.000 dòng. Hạn chế: chỉ có một worker; dữ liệu lịch sử nạp thẳng vào Delta, không đi qua Kafka và job streaming.
+
+\section{Chạy trọn hệ thống với dữ liệu thật}
+\goiy{2 giờ 50 phút, 5 coin, có lồng sự cố. Silver 34.056 nến, Gold 9.890 khung, MongoDB 9.890 document, 0 lệch; cảnh báo 26/26 tới webhook, p95 5,3 giây. Nêu các lỗi tìm được và dẫn sang chương 5.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{spark_master.png}
+\caption{Spark Master trong lần chạy trọn hệ thống}
+\label{fig:spark-master}
+\end{figure}
+
+\section{Kiểm thử sau khi sửa lỗi}
+\goiy{Bảng ngắn hai dòng.}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{So sánh trước và sau khi sửa}
+\label{tab:sau-sua}
+\begin{tabularx}{\textwidth}{X C{2.4cm} C{2.4cm}}
+\toprule
+\textbf{Kịch bản} & \textbf{Bản cũ} & \textbf{Bản mới} \\
+\midrule
+Nến mất mỗi coin qua 3 sự cố Ingestion (21 nến) & 9 & 0 \\
+Bản ghi \texttt{alert\_events} cho 5 cảnh báo & 10 & 5 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Kiểm thử tự động}
+\goiy{Số test theo module (Ingestion 56, alert-api 14, ...), cách chạy \texttt{pytest}. Tình trạng CI.}

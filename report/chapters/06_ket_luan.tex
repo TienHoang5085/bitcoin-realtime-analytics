@@ -1,0 +1,11 @@
+% Chương 6. Người viết: Hoàng. Khoảng 1,5 trang.
+\chapter{KẾT LUẬN VÀ HƯỚNG PHÁT TRIỂN}
+
+\section{Kết quả đạt được}
+\goiy{Gạch đầu dòng, mỗi dòng một con số đã đo ở chương 4.}
+
+\section{Hạn chế}
+\goiy{Ghi trung thực: một broker Kafka, không có volume; Spark Master không có recovery mode; laptop chính là điểm lỗi duy nhất; nến đến muộn không làm tính lại chỉ báo các nến sau; khung lớn thiếu lịch sử vì backfill tối đa 48 giờ; dữ liệu cũ chưa tính lại; chưa xử lý luồng giao dịch và sổ lệnh.}
+
+\section{Hướng phát triển}
+\goiy{Kafka nhiều broker; Master HA bằng ZooKeeper; đổi cách chia partition và chạy \texttt{OPTIMIZE} định kỳ cho các bảng thật (hiện file trung bình 17--139 KB); đưa job batch vào lịch chạy; Kubernetes; xử lý thêm topic giao dịch và sổ lệnh.}

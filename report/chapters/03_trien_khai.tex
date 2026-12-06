@@ -1,0 +1,109 @@
+% Chương 3. Mỗi người viết mục của mình. Khoảng 10 trang.
+% Chỉ ghi những gì code đang làm; ghi đường dẫn file để người đọc kiểm tra được.
+\chapter{CHI TIẾT TRIỂN KHAI}
+
+\section{Thu thập dữ liệu}
+\goiy{Hải Minh, 1,5 trang. Kiểm tra dữ liệu đầu vào (\texttt{ingestion/validation.py}), kết nối lại WebSocket, lấy bù khi khởi động và khi WebSocket nối lại (\texttt{ingestion/startup\_backfill.py}), backfill định kỳ bằng APScheduler.}
+
+\section{Kafka}
+\goiy{Hải Minh, nửa trang. Cấu hình producer (idempotence, acks), topic và partition. Ghi hạn chế: một broker, container không có volume.}
+
+\section{Xử lý dữ liệu với Spark}
+Toàn bộ xử lý luồng nằm trong một file, \texttt{spark/jobs/unified\_streaming.py}. Các tham số chính: đọc topic \texttt{raw-ohlcv} từ Kafka, mỗi 2 phút một micro-batch, tối đa 50.000 message mỗi batch, checkpoint lưu trên MinIO (\texttt{s3a://crypto-lake/checkpoints/unified\_streaming}). Spark 3.5.2 chạy ở chế độ Standalone với một worker 2 core, driver 512 MB.
+
+\subsection{Bronze}
+Bronze là bản sao thô của những gì Kafka nhận được. Job đọc JSON theo schema 18 trường, bỏ các dòng thiếu \texttt{symbol}, \texttt{open\_time} hoặc \texttt{close}, nhưng giữ cả nến chưa đóng và bản gửi trùng để sau này đối chiếu. Mỗi dòng mang thêm topic, partition và offset Kafka (\texttt{\_kafka\_topic}, \texttt{\_kafka\_partition}, \texttt{\_kafka\_offset}), nên có thể truy ngược từng dòng về message gốc. Bảng chia partition theo \texttt{symbol} và \texttt{partition\_date}.
+
+Khi Spark dừng giữa chừng, batch dở được chạy lại từ checkpoint, và nếu Bronze đã ghi xong thì dữ liệu sẽ bị ghi lần hai. Để tránh việc này, mỗi lần ghi Bronze gắn với mã truy vấn streaming và số batch (\texttt{txnAppId}, \texttt{txnVersion} của Delta): Delta bỏ qua lần ghi đã được commit. Mã truy vấn lưu trong checkpoint nên không đổi sau khi khởi động lại, và đổi khi dùng checkpoint mới (số batch bắt đầu lại từ 0), nhờ đó batch của checkpoint mới không bị bỏ qua nhầm.
+
+\subsection{Silver}
+Silver chỉ lấy nến đã đóng (\texttt{is\_closed = true}); với mỗi nến giữ bản nhận sau cùng. Các giá trị vô lý (\texttt{close} không dương, \texttt{volume} âm, \texttt{high} nhỏ hơn \texttt{low}) bị loại. Để tính chỉ báo ở đầu batch, job đọc thêm 100 nến đứng trước của từng coin từ Silver, tính chỉ báo trên cả đoạn này rồi chỉ giữ lại phần nến thuộc batch hiện tại; nếu giữ cả phần lịch sử thì Silver ghi lại các nến cũ nhiều lần. Kết quả được \texttt{MERGE} vào Delta theo khóa (\texttt{symbol}, \texttt{interval}, \texttt{open\_time}), nên nến đến lại hoặc batch chạy lại không tạo dòng trùng.
+
+\subsection{Gold và chỉ báo kỹ thuật}
+Gold gồm 5 khung 5 phút, 15 phút, 1 giờ, 4 giờ và 1 ngày (khung 1 phút nằm ở Silver). Với mỗi khung, giá mở là giá mở của nến đầu, giá đóng là giá đóng của nến cuối, \texttt{high} và \texttt{low} là giá lớn nhất và nhỏ nhất, khối lượng và số giao dịch được cộng lại; ngoài ra có VWAP và \texttt{volume\_ratio}. Một nến Gold có thể nhận dữ liệu từ nhiều batch, nên mỗi batch tính lại toàn bộ nến Silver của những khung bị ảnh hưởng rồi \texttt{MERGE} theo khóa (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}); ghi đè bằng một phần dữ liệu sẽ làm giá và khối lượng sai.
+
+Chỉ báo của Gold tính trên các nến của chính khung đó, ví dụ MA7 của khung 1 giờ là trung bình 7 nến 1 giờ. Mỗi batch đọc thêm 100 khung đứng trước làm ngữ cảnh. Bảng~\ref{tab:chi-bao} liệt kê các chỉ báo và số nến tối thiểu; khi chưa đủ số nến, giá trị để trống thay vì tính trên dữ liệu thiếu (ví dụ RSI không còn bằng 100 ở nến đầu tiên).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Chỉ báo kỹ thuật và số nến tối thiểu (một nến là một nến của khung đang xét)}
+\label{tab:chi-bao}
+\begin{tabularx}{\textwidth}{L{3.6cm} X L{2.6cm}}
+\toprule
+\textbf{Chỉ báo} & \textbf{Cách tính} & \textbf{Số nến tối thiểu} \\
+\midrule
+\texttt{ma7}, \texttt{ma25}, \texttt{ma99} & Trung bình giá đóng & 7, 25, 99 \\
+\texttt{bb\_upper}, \texttt{bb\_lower} & Bollinger 20 kỳ, $\pm 2$ độ lệch chuẩn & 20 \\
+\texttt{atr\_14} & Trung bình True Range 14 kỳ & 14 \\
+\texttt{rsi\_14} & RSI dùng trung bình đơn giản (SMA) & 15 \\
+\texttt{macd}, \texttt{macd\_signal} & SMA12 $-$ SMA26; đường tín hiệu SMA9 & 26, 34 \\
+\texttt{volume\_ratio} & Khối lượng so với trung bình 20 nến & 20 \\
+\texttt{candle\_pattern}, \texttt{price\_change\_pct} & Phân loại nến; \% thay đổi so với nến trước & Không yêu cầu \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+RSI và MACD dùng SMA chứ không dùng EMA, nên giá trị khác các nền tảng như TradingView. Vì khung lớn cần nhiều lịch sử (RSI khung 1 ngày cần 15 ngày, \texttt{macd\_signal} cần 34 ngày), chỉ báo ở khung 4 giờ và 1 ngày còn trống khi hệ thống mới chạy vài ngày; đây là kết quả đúng chứ không phải lỗi.
+
+\subsection{Chịu lỗi và hiệu năng}
+\label{sec:chiu-loi-spark}
+\paragraph{Chạy lại batch lỗi.} Bản cũ bắt lỗi rồi bỏ qua batch, trong khi checkpoint vẫn tiến lên, nên dữ liệu có trong Delta nhưng thiếu trong MongoDB và không bao giờ được xử lý lại. Bản mới để lỗi nổi lên khiến truy vấn dừng, sau 30 giây tự khởi động lại và chạy lại đúng batch đó từ checkpoint. Lỗi khi đọc lịch sử và khi ghi MongoDB cũng không còn bị nuốt. Cách này an toàn nhờ mọi bước ghi đều idempotent: Bronze theo \texttt{txnVersion}, Silver và Gold theo \texttt{MERGE}, MongoDB theo upsert.
+
+\paragraph{Thời gian batch tăng dần.} Ở bản cũ, thời gian mỗi batch tăng từ khoảng 25 giây lên 253 giây và driver có lúc hết bộ nhớ. Đếm số job Spark và đọc log GC cho thấy ba nguyên nhân (bảng~\ref{tab:l9}).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Nguyên nhân thời gian batch tăng dần và cách sửa}
+\label{tab:l9}
+\begin{tabularx}{\textwidth}{X X}
+\toprule
+\textbf{Nguyên nhân} & \textbf{Cách sửa} \\
+\midrule
+Silver và Gold bị tính lại 3--4 lần mỗi batch vì \texttt{cache()} chỉ được nạp một phần: lần ghi Delta, ghi MongoDB và kiểm tra rỗng đều dựng lại kế hoạch từ đầu, kể cả đọc lịch sử & Tính một lần rồi giữ kết quả bằng \texttt{localCheckpoint} \\
+Heap driver tăng khoảng 20 MB mỗi phút & Gọi \texttt{gc.collect()} cuối mỗi batch \\
+Giao diện Spark giữ lịch sử 1.000 job, 1.000 stage và 1.000 truy vấn, mỗi batch khoảng 150 job & Giảm còn 100 job, 100 stage, 50 truy vấn \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Kết quả đo trên cụm đúng cấu hình \texttt{docker-compose.yml} và chương 4: sau khi sửa, thời gian batch ổn định ở 25--33 giây, heap driver sau GC giữ ở 134--210 MB, không tăng.
+
+\section{Lưu trữ: Delta Lake và MongoDB}
+\goiy{Dương, 1,5 trang. Cấu trúc thư mục trên MinIO, cách chia partition, khóa upsert MongoDB, index. Nếu có làm phần truy vấn hoặc \texttt{OPTIMIZE} thì thêm ở đây; không làm thì không ghi.}
+
+\section{Xử lý batch và truy vấn trên Delta Lake}
+\label{sec:batch}
+Job streaming chỉ giữ dữ liệu từ lúc nó bắt đầu chạy, nên không đủ để phân tích dài hạn. Nhóm thêm ba job batch trong \texttt{spark/jobs/}, chạy theo yêu cầu và dùng chung bố cục cột của bảng Silver:
+
+\begin{itemize}
+    \item \texttt{load\_history.py} nạp nến 1 phút từ kho dữ liệu công khai của Binance (data.binance.vision) vào một bảng Delta riêng. Mỗi file tải về được kiểm tra bằng SHA-256 theo file checksum đi kèm trước khi đọc. Job chạy ở chế độ local, nạp 5 coin từ 11/2025 đến 10/2026, tổng cộng 2.628.000 nến.
+    \item \texttt{batch\_analytics.py} dùng Spark SQL tính ba bảng kết quả từ nến 1 phút: (1) thống kê theo ngày cho mỗi coin gồm OHLC, khối lượng, lợi nhuận, độ biến động thực tế $\sigma_{\text{1m}}\sqrt{1440}$ và tỉ lệ số phút có dữ liệu; (2) tương quan lợi nhuận theo giờ giữa mọi cặp coin; (3) tỉ lệ khối lượng theo giờ trong ngày. Mỗi bảng được ghi đè vào Delta (\texttt{gold/analytics\_*}) và MongoDB (collection \texttt{analytics\_*}), nên chạy lại cho cùng kết quả.
+    \item \texttt{query\_benchmark.py} đo thời gian bốn truy vấn trên cùng một dữ liệu được bố trí file theo ba cách: (A) nhiều file nhỏ, giống bảng Silver sau nhiều lần \texttt{MERGE}; (B) bảng A sau \texttt{OPTIMIZE}; (C) chia partition theo coin rồi \texttt{OPTIMIZE ZORDER BY (open\_time)}. Mỗi truy vấn chạy một lần khởi động nóng rồi lấy trung vị của ba lần đo.
+\end{itemize}
+
+Dữ liệu lịch sử nạp thẳng vào Delta, không đi qua Kafka và job streaming. Trang Analytics của Dashboard đọc ba bảng kết quả (hình~\ref{fig:analytics}); số đo và kết quả so sánh ba cách bố trí file ở mục~4.4.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{dashboard_analytics.png}
+\caption{Trang Analytics: độ biến động theo ngày, tương quan giữa các coin, khối lượng theo giờ (dữ liệu 11/2025--10/2026)}
+\label{fig:analytics}
+\end{figure}
+
+\section{Cảnh báo}
+\goiy{Hoàng, 1 trang. Mẫu luật (điều kiện, AND/OR, cooldown), luồng gửi, kênh webhook và email. Ghi rõ: Spark ghi \texttt{alert\_events} và \texttt{trigger\_count}, alert-api chỉ gửi thông báo.}
+
+\section{Dashboard}
+\goiy{Dương, 1 trang. Các trang và nguồn dữ liệu của từng trang. Dùng ảnh chụp sau khi merge các bản sửa.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{dashboard_1h.png}
+\caption{Dashboard khung 1 giờ (ảnh chụp ngày 2/12, cần chụp lại sau khi merge)}
+\label{fig:dashboard}
+\end{figure}
+
+\section{Triển khai}
+\goiy{Hoàng, nửa trang. Docker Compose: danh sách service, tài nguyên (RAM) cần, cách chạy. Hướng dẫn chi tiết để ở Phụ lục.}
