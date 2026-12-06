@@ -1,0 +1,26 @@
+% Phụ lục. Người viết: Hoàng.
+\chapter{Phân công công việc}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Phân công thành viên}
+\label{tab:phan-cong}
+\begin{tabularx}{\textwidth}{L{3.6cm} L{3.6cm} X}
+\toprule
+\textbf{Thành viên} & \textbf{Phần phụ trách} & \textbf{Đóng góp chính} \\
+\midrule
+Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & \goiy{...} \\
+Hải Minh            & Thu thập dữ liệu, Kafka        & \goiy{...} \\
+Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & \goiy{Sửa 12 lỗi tầng Spark; kiểm thử chịu lỗi, hiệu năng, 2 laptop, chạy trọn hệ thống; sửa lỗi mất nến và đếm cảnh báo hai lần} \\
+Dương               & Lưu trữ, Dashboard             & \goiy{...} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\chapter{Hướng dẫn chạy hệ thống}
+\goiy{Yêu cầu máy (RAM, Docker Desktop), các lệnh \texttt{docker compose}, địa chỉ Dashboard, Spark UI, MinIO; cách chạy test. Lấy từ \texttt{RunProject.md}, chạy thử lại trước khi nộp.}
+
+\begin{lstlisting}[language=bash, caption={Khởi động hệ thống}]
+docker compose up -d
+\end{lstlisting}
