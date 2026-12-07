@@ -3,10 +3,70 @@
 \chapter{CHI TIẾT TRIỂN KHAI}
 
 \section{Thu thập dữ liệu}
-\goiy{Hải Minh, 1,5 trang. Kiểm tra dữ liệu đầu vào (\texttt{ingestion/validation.py}), kết nối lại WebSocket, lấy bù khi khởi động và khi WebSocket nối lại (\texttt{ingestion/startup\_backfill.py}), backfill định kỳ bằng APScheduler.}
+Dịch vụ thu thập dữ liệu chạy trong container \texttt{crypto-ingestion-service} bằng điểm vào \texttt{ingestion/main.py}. Khi khởi động, tiến trình lần lượt thực hiện bốn bước: (1) chạy lấy bù dữ liệu nến bị thiếu; (2) bật cơ chế ghi dấu thời gian hoạt động (\textit{marker}); (3) khởi chạy bộ lập lịch định kỳ \texttt{APScheduler}; và (4) mở kết nối WebSocket bất đồng bộ tới Binance để nhận luồng dữ liệu liên tục.
+
+\subsection{Chuẩn hóa và kiểm tra dữ liệu đầu vào}
+Dữ liệu gốc từ Binance dùng tên trường rút gọn, biểu diễn giá và khối lượng dưới dạng chuỗi ký tự và dùng mốc thời gian theo mili-giây. Các hàm phân tích trong \texttt{ingestion/binance\_ws\_producer.py} (\texttt{parse\_kline\_event}, \texttt{parse\_trade\_event}, \texttt{parse\_book\_ticker\_event}) và \texttt{ingestion/binance\_rest\_producer.py} (\texttt{parse\_kline\_row}) ép kiểu giá/khối lượng sang số thực, chuyển toàn bộ mốc thời gian sang chuỗi UTC theo chuẩn ISO-8601, gắn thêm \texttt{ingest\_time} cùng nhãn \texttt{source} và đối chiếu khớp 100\% tên trường với \texttt{spark/schemas/bronze\_schema.py}.
+
+Để ngăn dữ liệu lỗi lọt vào Kafka, module \texttt{ingestion/validation.py} cung cấp bộ quy tắc kiểm tra dùng chung cho cả bốn bộ phân tích (bảng~\ref{tab:validation-rules}). Những bản tin không phải đối tượng JSON hoặc vi phạm quy tắc bị loại ngay tại tầng Ingestion, ghi nhận vào bộ đếm thống kê (\texttt{invalid}, \texttt{dropped}, \texttt{errors}) in định kỳ mỗi 10.000 bản tin mà không làm ngắt kết nối WebSocket. Riêng luồng \texttt{@trade} xử lý trường hợp thiếu trường thời gian sự kiện \texttt{E} bằng cách lấy thay thế từ thời điểm khớp lệnh \texttt{T}; nếu thiếu cả hai thì loại bản tin để tránh gửi \texttt{event\_time} rỗng. Ngoài ra, hàm \texttt{parse\_kline\_row()} của nguồn REST tính động \texttt{is\_closed = (close\_time < now)} thay vì gán cứng \texttt{True} như bản cũ, tránh việc gắn nhầm trạng thái đã đóng cho cây nến phút đang chạy.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Quy tắc kiểm tra dữ liệu đầu vào trong \texttt{ingestion/validation.py}}
+\label{tab:validation-rules}
+\begin{tabularx}{\textwidth}{L{3.5cm} X}
+\toprule
+\textbf{Hàm / Loại dữ liệu} & \textbf{Điều kiện hợp lệ bắt buộc} \\
+\midrule
+Hàm cơ sở & Giá là số hữu hạn $> 0$ (loại trừ \texttt{bool}); khối lượng là số hữu hạn $\ge 0$; mốc thời gian mili-giây là số nguyên $> 0$ \\
+\texttt{validate\_ohlcv} & Các giá \texttt{open}, \texttt{high}, \texttt{low}, \texttt{close} $> 0$; các trường khối lượng $\ge 0$; \texttt{trade\_count} nguyên $\ge 0$; \texttt{high} $\ge$ \texttt{low}; \texttt{open} và \texttt{close} nằm trong đoạn $[\texttt{low}, \texttt{high}]$ \\
+\texttt{validate\_trade} & \texttt{price} $> 0$ và \texttt{quantity} $> 0$ \\
+\texttt{validate\_book\_ticker} & \texttt{best\_bid}, \texttt{best\_ask} $> 0$; khối lượng bid/ask $\ge 0$; không xảy ra sổ lệnh chéo (\texttt{best\_bid} $\le$ \texttt{best\_ask}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Kết nối lại WebSocket}
+Trong \texttt{ingestion/binance\_ws\_producer.py}, hàm \texttt{\_build\_stream\_url()} ghép 15 stream sau địa chỉ \texttt{wss://stream.binance.com:9443/ws/} và duy trì kết nối bằng thư viện \texttt{websockets} với \texttt{ping\_interval=20} giây, \texttt{ping\_timeout=10} giây. Khi mất kết nối (bao gồm trường hợp Binance chủ động ngắt sau mỗi 24 giờ), vòng lặp \texttt{\_run\_with\_backoff()} tự động kết nối lại theo cơ chế lùi mũ (\textit{exponential backoff}) từ 1 giây tăng dần tối đa 60 giây. Điểm quan trọng đã được khắc phục là đặt lại độ trễ về 1 giây ngay sau mỗi phiên kết nối thành công (\texttt{self.\_connected == True}); nếu không đặt lại, sau khoảng 6 lần ngắt mọi lần nối lại đều phải chờ đủ 60 giây và gây mất dữ liệu kéo dài.
+
+\subsection{Lấy bù khi khởi động và khi WebSocket nối lại}
+Vì luồng WebSocket của Binance không gửi lại các cây nến đã đóng trong thời gian mất kết nối, hệ thống dùng module \texttt{ingestion/startup\_backfill.py} kết hợp với \texttt{BinanceRESTProducer} (\texttt{ingestion/binance\_rest\_producer.py}) để kéo bù nến 1 phút qua REST API. Bộ kéo REST dùng \texttt{aiohttp} phân trang 1.000 nến mỗi yêu cầu, nghỉ 100 ms giữa các trang, thử lại tối đa 5 lần khi gặp lỗi mạng, \texttt{asyncio.TimeoutError} hoặc giới hạn tần suất (HTTP 429/418), đồng thời cô lập lỗi từng coin bằng \texttt{return\_exceptions=True}.
+
+Ở thiết kế ban đầu, tiến trình ghi dấu thời gian định kỳ theo đồng hồ hệ thống dù WebSocket đang đứt, bỏ qua mọi khoảng gián đoạn dưới 2 phút và chỉ chạy lấy bù lúc khởi động container. Để khắc phục tình trạng thiếu nến khi mạng chập chờn (phân tích chi tiết ở bài học~1, chương~5), cơ chế mới cập nhật file dấu thời gian theo thời điểm nhận được cây nến cuối cùng, lấy bù qua REST cho mọi khoảng ngắt thay vì bỏ qua khoảng dưới 2 phút, và kích hoạt lấy bù ngay cả khi WebSocket tự kết nối lại. Trường hợp chạy lần đầu chưa có marker, hệ thống mặc định kéo lùi 5 phút; với khoảng gián đoạn dài, thời gian kéo bù được giới hạn trần bởi biến môi trường \texttt{MAX\_BACKFILL\_HOURS} (mặc định 48 giờ trong mã nguồn và \texttt{docker-compose.yml}).
+
+\subsection{Backfill định kỳ bằng APScheduler}
+Module \texttt{ingestion/scheduler.py} khởi tạo \texttt{BackgroundScheduler} theo múi giờ UTC để duy trì hai tác vụ nền:
+\begin{itemize}
+    \item \texttt{run\_historical\_backfill}: chạy theo lịch \texttt{cron} lúc \texttt{02:00 UTC} hằng ngày (09:00 giờ Việt Nam, \texttt{misfire\_grace\_time=3600} giây), đọc ngày đối soát gần nhất từ \texttt{last\_backfill\_date.txt} và gọi REST API kéo bù nến 1 phút của các ngày còn thiếu vào \texttt{raw-ohlcv}. Dữ liệu trùng lặp phát sinh giữa nguồn REST và WebSocket được tầng Silver của Spark loại bỏ bằng thao tác \texttt{MERGE} theo khóa nến.
+    \item \texttt{check\_data\_quality}: chạy định kỳ mỗi 1 giờ (\texttt{misfire\_grace\_time=600} giây), sử dụng \texttt{AdminClient.list\_topics()} để kiểm tra sự tồn tại của bốn topic bắt buộc (\texttt{raw-ohlcv}, \texttt{raw-crypto-ticks}, \texttt{raw-orderbook}, \texttt{alert-events}) và ghi cảnh báo nếu thiếu.
+\end{itemize}
 
 \section{Kafka}
-\goiy{Hải Minh, nửa trang. Cấu hình producer (idempotence, acks), topic và partition. Ghi hạn chế: một broker, container không có volume.}
+Broker Kafka trong \texttt{docker-compose.yml} sử dụng image \texttt{confluentinc/cp-kafka:7.7.1} chạy chế độ KRaft kết hợp (\texttt{KAFKA\_PROCESS\_ROLES: broker,controller}, \texttt{KAFKA\_NODE\_ID: 1}). Hệ thống cấu hình cơ chế định tuyến hai lớp: listener nội bộ \texttt{PLAINTEXT} tại \texttt{kafka:29092} cho toàn bộ container trong mạng Docker \texttt{crypto-net} (Ingestion, Spark, Alert Consumer, \texttt{kafka-init}), và listener \texttt{PLAINTEXT\_HOST} tại \texttt{localhost:9092} cho các công cụ chạy từ máy host; luồng đồng thuận Raft được tách riêng trên cổng \texttt{9093} (\texttt{CONTROLLER}). Bộ nhớ JVM Heap được giới hạn cố định \texttt{-Xmx512M -Xms512M} trong giới hạn container 768 MB và thời gian lưu giữ bản tin là 168 giờ (7 ngày).
+
+\paragraph{Cấu hình Producer và chống mất bản tin.} Cả WebSocket Producer và REST Producer đều dùng \texttt{confluent\_kafka.Producer} khởi tạo từ \texttt{PRODUCER\_CONFIG} trong \texttt{ingestion/kafka\_config.py} (bảng~\ref{tab:kafka-producer}). Do bật \texttt{enable.idempotence=True}, thư viện \texttt{librdkafka} tự động áp dụng \texttt{acks=all} để bảo đảm broker xác nhận ghi thành công và tránh sinh bản tin trùng khi producer tự thử lại. Ngoài ra, hàm \texttt{produce\_with\_retry()} trong \texttt{ingestion/kafka\_utils.py} xử lý ngoại lệ \texttt{BufferError} (khi bộ đệm cục bộ đầy dưới tải cao) bằng cách gọi \texttt{producer.flush(timeout=10.0)} rồi gửi lại một lần thay vì bỏ qua bản tin như bản cũ.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Cấu hình chính của Kafka Producer (\texttt{ingestion/kafka\_config.py})}
+\label{tab:kafka-producer}
+\begin{tabularx}{\textwidth}{L{4.2cm} L{3.0cm} X}
+\toprule
+\textbf{Tham số} & \textbf{Giá trị} & \textbf{Ý nghĩa kỹ thuật} \\
+\midrule
+\texttt{bootstrap.servers} & \texttt{kafka:29092} & Địa chỉ listener nội bộ trong mạng Docker \texttt{crypto-net} \\
+\texttt{client.id} & \texttt{binance-producer} & Định danh producer trong log và giám sát broker \\
+\texttt{compression.type} & \texttt{snappy} & Nén lô bản tin để giảm băng thông và dung lượng đĩa \\
+\texttt{enable.idempotence} & \texttt{True} & Chống trùng bản tin khi retry; mặc định đi kèm \texttt{acks=all} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Topic và phân bố partition.} Dịch vụ khởi chạy một lần \texttt{kafka-init} chờ broker đạt trạng thái \texttt{service\_healthy} rồi tạo sẵn 5 topic (bảng~\ref{tab:kafka-topics}) với 5 partition và hệ số nhân bản bằng 1. Trong mã nguồn hiện tại, tham số truyền chỉ định partition cố định đang được chú thích lại để Kafka tự băm theo khóa \texttt{symbol}. Khi kiểm tra dữ liệu thực tế trên 5 cặp coin, phép băm mặc định gây lệch phân vùng (\textit{partition skew}): \texttt{SOLUSDT} vào P0, \texttt{ETHUSDT} vào P3, còn ba cặp \texttt{BTCUSDT}, \texttt{BNBUSDT} và \texttt{XRPUSDT} dồn chung vào P2, trong khi P1 và P4 trống. Tuy nhiên, thứ tự thời gian trong từng mã coin vẫn được bảo toàn tuyệt đối và lưu lượng 5 coin chưa gây nghẽn ở P2.
+
+\paragraph{Hạn chế hiện tại.} Cụm Kafka hiện chỉ có \textbf{một broker duy nhất} nên toàn bộ topic nghiệp vụ và topic hệ thống (\texttt{\_\_consumer\_offsets}, \texttt{\_\_transaction\_state}) đều phải hạ hệ số nhân bản và \texttt{MIN\_ISR} xuống 1; đây là điểm lỗi duy nhất (\textit{single point of failure}) của tầng hàng đợi. Bên cạnh đó, service \texttt{kafka} trong \texttt{docker-compose.yml} \textbf{chưa gắn named volume} vào thư mục \texttt{/var/lib/kafka/data}, nên dữ liệu log và metadata KRaft nằm trên lớp lưu trữ tạm của container: lệnh \texttt{docker compose restart} vẫn giữ dữ liệu, nhưng \texttt{docker compose down} sẽ xóa toàn bộ message và đòi hỏi \texttt{kafka-init} tạo lại 5 topic khi bật lại.
 
 \section{Xử lý dữ liệu với Spark}
 Toàn bộ xử lý luồng nằm trong một file, \texttt{spark/jobs/unified\_streaming.py}. Các tham số chính: đọc topic \texttt{raw-ohlcv} từ Kafka, mỗi 2 phút một micro-batch, tối đa 50.000 message mỗi batch, checkpoint lưu trên MinIO (\texttt{s3a://crypto-lake/checkpoints/unified\_streaming}). Spark 3.5.2 chạy ở chế độ Standalone với một worker 2 core, driver 512 MB.

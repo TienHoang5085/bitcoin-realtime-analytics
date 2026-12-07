@@ -175,3 +175,10 @@ Bản ghi \texttt{alert\_events} cho 5 cảnh báo & 10 & 5 \\
 
 \section{Kiểm thử tự động}
 \goiy{Số test theo module (Ingestion 56, alert-api 14, ...), cách chạy \texttt{pytest}. Tình trạng CI.}
+
+\paragraph{Kiểm thử tầng Ingestion và Kafka.}
+Trước khi ghép toàn hệ thống, tầng Ingestion và Kafka được kiểm tra ở hai mức:
+\begin{itemize}
+    \item \textbf{Kiểm thử vận hành trên Docker với dữ liệu sống:} Chạy trực tiếp ba container \texttt{crypto-kafka} (\texttt{healthy}), \texttt{crypto-kafka-init} (\texttt{Exited 0}) và \texttt{crypto-ingestion-service}. Trong khoảng 4 phút vận hành liên tục, hệ thống nạp 25 nến khởi tạo từ REST backfill và hơn 236.000 bản tin WebSocket vào ba topic (653 bản tin \texttt{raw-ohlcv}, 44.428 \texttt{raw-crypto-ticks} và 191.714 \texttt{raw-orderbook}). Kiểm tra ngẫu nhiên 500 mẫu trên mỗi topic cho kết quả 0 lỗi phân giải JSON, 0 bản ghi sai giá hoặc khối lượng, 100\% tên trường khớp với \texttt{spark/schemas/bronze\_schema.py}.
+    \item \textbf{Kiểm thử tự động bằng \texttt{pytest}:} Bộ kiểm thử đơn vị tại \texttt{tests/test\_ingestion.py} bao phủ các hàm phân tích kline/trade/bookTicker/REST, quy tắc kiểm tra trong \texttt{validation.py}, xử lý nến REST chưa đóng, thử lại khi gặp \texttt{BufferError}, đặt lại độ trễ reconnect WebSocket, định tuyến topic/key và cơ chế lấy bù khi mất kết nối (56 test sau khi bổ sung kịch bản mất nến, chạy bằng lệnh \texttt{pytest tests/test\_ingestion.py}).
+\end{itemize}

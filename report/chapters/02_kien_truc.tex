@@ -31,7 +31,58 @@ Triển khai   & Docker Compose & Chạy toàn bộ hệ thống \\
 \end{table}
 
 \section{Tầng thu thập dữ liệu và Kafka}
-\goiy{Hải Minh. Ba stream WebSocket, REST lấy bù, các topic Kafka (\texttt{raw-ohlcv}, \texttt{raw-crypto-ticks}, \texttt{raw-orderbook}, \texttt{alert-events}), số partition, khóa message.}
+Tầng thu thập dữ liệu (\texttt{ingestion/}) đóng vai trò cầu nối giữa sàn giao dịch Binance~\cite{binance} và hệ thống xử lý phía sau, sử dụng Apache Kafka~\cite{kafka} làm hàng đợi trung gian để tách biệt nguồn phát dữ liệu thời gian thực khỏi tầng xử lý Spark và tầng cảnh báo. Toàn bộ hệ thống theo dõi 5 cặp tiền mã hóa: \texttt{BTCUSDT}, \texttt{ETHUSDT}, \texttt{BNBUSDT}, \texttt{SOLUSDT} và \texttt{XRPUSDT}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=7mm,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=10mm, minimum width=25mm, font=\small},
+    arr/.style={-{Latex[length=2mm]}, thick}
+]
+\node[box] (ws) {Binance WebSocket\\3 stream $\times$ 5 coin};
+\node[box, below=7mm of ws] (rest) {Binance REST API\\\texttt{/api/v3/klines}};
+\node[box, right=10mm of ws] (ing) {Ingestion Service\\Chuẩn hóa \&\\kiểm tra hợp lệ};
+\node[box, right=10mm of ing] (kafka) {Kafka (KRaft)\\5 topic, 5 partition};
+\node[box, right=10mm of kafka] (spark) {Spark Streaming\\\texttt{raw-ohlcv}};
+\node[box, below=7mm of spark] (alert) {Alert Consumer\\\texttt{alert-events}};
+\draw[arr] (ws) -- (ing);
+\draw[arr] (rest) -| (ing);
+\draw[arr] (ing) -- (kafka);
+\draw[arr] (kafka) -- (spark);
+\draw[arr] (kafka) |- (alert);
+\end{tikzpicture}
+\caption{Luồng dữ liệu ở tầng thu thập và hàng đợi Kafka}
+\label{fig:ingestion-flow}
+\end{figure}
+
+\paragraph{Hai nguồn thu thập từ Binance.} Dữ liệu thị trường được lấy song song qua hai giao thức:
+\begin{itemize}
+    \item \textbf{WebSocket thời gian thực:} Mở một kết nối tổng hợp đăng ký 15 luồng (3 loại $\times$ 5 cặp coin) gồm \texttt{@kline\_1m} (cập nhật nến 1 phút khoảng 2 giây một lần và chốt cuối phút), \texttt{@trade} (từng lệnh khớp thực tế) và \texttt{@bookTicker} (giá cùng khối lượng bid/ask tốt nhất ở đầu sổ lệnh).
+    \item \textbf{REST API lấy bù:} Gọi điểm cuối \texttt{GET /api/v3/klines} để kéo lại nến 1 phút bị thiếu khi khởi động dịch vụ, khi kết nối WebSocket bị gián đoạn và trong tác vụ đối soát định kỳ hằng ngày. Dữ liệu từ REST được chuẩn hóa về cùng cấu trúc 18 trường với luồng WebSocket (chỉ khác trường \texttt{source} mang giá trị \texttt{"rest"} thay vì \texttt{"websocket"}).
+\end{itemize}
+
+\paragraph{Thiết kế topic, partition và khóa message trên Kafka.} Apache Kafka phiên bản 7.7.1 chạy ở chế độ KRaft (loại bỏ ZooKeeper), quản lý 5 topic khởi tạo sẵn qua dịch vụ \texttt{kafka-init} (bảng~\ref{tab:kafka-topics}). Mỗi bản tin đẩy vào Kafka có khóa (\texttt{key}) là mã cặp tiền mã hóa mã hóa UTF-8 (ví dụ \texttt{BTCUSDT}) và giá trị (\texttt{value}) là chuỗi JSON chuẩn hóa UTF-8. Việc dùng \texttt{symbol} làm khóa đảm bảo mọi bản tin của cùng một coin đi vào cùng một partition và giữ đúng thứ tự thời gian; con số 5 partition được chọn tương ứng với 5 cặp coin để Spark đọc song song.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các topic Kafka trong hệ thống (mỗi topic có 5 partition, replication factor bằng 1)}
+\label{tab:kafka-topics}
+\begin{tabularx}{\textwidth}{L{3.1cm} L{2.8cm} L{2.8cm} X}
+\toprule
+\textbf{Tên topic} & \textbf{Nguồn ghi} & \textbf{Nguồn đọc} & \textbf{Nội dung và vai trò} \\
+\midrule
+\texttt{raw-ohlcv} & Ingestion (WebSocket + REST) & Spark Streaming & Nến 1 phút chuẩn hóa 18 trường; đầu vào chính của pipeline Medallion \\
+\texttt{raw-crypto-ticks} & Ingestion (WebSocket) & Chưa có consumer & Dữ liệu từng giao dịch khớp lệnh theo thời gian thực \\
+\texttt{raw-orderbook} & Ingestion (WebSocket) & Chưa có consumer & Ảnh chụp giá và khối lượng best bid/ask ở đầu sổ lệnh \\
+\texttt{processed-signals} & Dự phòng cho Spark & Chưa có consumer & Dành cho tín hiệu giao dịch tổng hợp khi mở rộng \\
+\texttt{alert-events} & Spark Streaming & Alert Consumer & Sự kiện cảnh báo khi nến Gold thỏa mãn luật \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Hiện tại pipeline Spark chỉ tiêu thụ topic \texttt{raw-ohlcv} và xuất cảnh báo sang \texttt{alert-events}; hai topic \texttt{raw-crypto-ticks} và \texttt{raw-orderbook} vẫn nhận dữ liệu đầy đủ từ Binance để phục vụ mở rộng phân tích vi cấu trúc thị trường về sau.
 
 \section{Tầng xử lý và Lakehouse}
 Tầng xử lý theo kiến trúc Medallion~\cite{medallion}: dữ liệu đi qua ba tầng Bronze, Silver và Gold, mỗi tầng sạch hơn và gần nhu cầu sử dụng hơn tầng trước. Cả ba tầng lưu dưới dạng bảng Delta Lake~\cite{delta} trên MinIO; Gold còn được ghi sang MongoDB để Dashboard đọc nhanh.

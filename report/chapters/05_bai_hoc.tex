@@ -6,11 +6,11 @@
 \goiy{Mỗi bài học tối đa 1 trang, kết quả phải có con số. Có thể thêm: Dashboard crash do phiên bản pyarrow và NumPy (Dương); Kafka không có volume (Hoàng). Tổng cộng khoảng 6--8 bài học.}
 
 \baihoc{Bài học 1: Không để mất nến khi mất kết nối}
-{\goiy{Hải Minh, Nam. Binance không gửi lại nến đã đóng trong lúc mất kết nối; mỗi coin thiếu 21--22 nến ngày 25/11, thiếu 1 nến khi chạy trọn hệ thống.}}
-{\goiy{Bỏ qua khoảng ngắt dưới 2 phút; chỉ lấy bù khi khởi động; marker vẫn tăng khi WebSocket đứt.}}
-{\goiy{Lấy bù qua REST mọi khoảng ngắt, cả khi WebSocket nối lại; marker ghi thời điểm nhận nến cuối.}}
-{\goiy{Bản cũ mất 9 trên 21 nến mỗi coin, bản mới mất 0.}}
-{\goiy{Nguồn thời gian thực không gửi lại dữ liệu cũ; cần đo bằng cách so với nguồn gốc.}}
+{Khi đối chiếu dữ liệu lưu trong hệ thống với dữ liệu gốc từ Binance, nhóm phát hiện ngày 25/11 mỗi coin bị thiếu 21--22 nến 1 phút (Bronze chỉ nhận được các bản tin chưa đóng \texttt{is\_closed=false} của những phút đó nên Spark không đưa vào Silver), và trong lần chạy trọn hệ thống 2 giờ 50 phút mỗi coin vẫn thiếu 1 nến dù pipeline không báo lỗi. Nguyên nhân gốc đến từ việc luồng WebSocket của Binance không gửi lại các cây nến đã đóng trong khoảng thời gian kết nối bị đứt hoặc khi dịch vụ khởi động lại.}
+{Ở bản đầu tiên, \texttt{ingestion/startup\_backfill.py} chỉ chạy lấy bù qua REST API một lần duy nhất lúc khởi động container và bỏ qua mọi khoảng gián đoạn dưới 2 phút (\texttt{gap\_seconds < 120}). Đồng thời, luồng \texttt{HeartbeatWriter} vẫn định kỳ cập nhật mốc thời gian trong file marker theo đồng hồ hệ thống ngay cả khi WebSocket đang mất kết nối. Hệ quả là các lần đứt mạng ngắn dưới 2 phút bị bỏ qua hoàn toàn, còn các lần đứt WebSocket khi container chưa khởi động lại thì hoàn toàn không kích hoạt lấy bù.}
+{Thiết kế lại cơ chế lấy bù xoay quanh thời điểm dữ liệu thực tế: (1) bỏ ngưỡng bỏ qua 2 phút để lấy bù qua REST API cho mọi khoảng gián đoạn; (2) kích hoạt chạy lấy bù cả khi khởi động dịch vụ lẫn mỗi khi WebSocket tự kết nối lại sau sự cố; (3) chỉ cập nhật file marker bằng thời điểm nhận được cây nến cuối cùng thay vì ghi mù theo đồng hồ nền. Song song đó, hàm phân tích REST tính động \texttt{is\_closed = (close\_time < now)} để không gắn nhầm trạng thái đã đóng cho nến đang chạy ở phút biên.}
+{Thử nghiệm trực tiếp qua 3 sự cố gián đoạn tầng Ingestion (tổng cộng 21 nến mỗi coin trong cửa sổ kiểm thử): bản cũ mất 9 trên 21 nến mỗi coin, trong khi bản mới mất 0 trên 21 nến (bảng~\ref{tab:sau-sua}).}
+{Nguồn phát thời gian thực như WebSocket không có cơ chế gửi lại dữ liệu cũ khi đứt kết nối, và tín hiệu sống của tiến trình không đồng nghĩa với việc dữ liệu đang chảy. Mọi cơ chế lấy bù phải bám theo mốc dữ liệu cuối cùng nhận được và cần kiểm chứng bằng cách đối chiếu trực tiếp với nguồn gốc thay vì chỉ nhìn log không có lỗi.}
 
 \baihoc{Bài học 2: Không ghi trùng khi Spark chạy lại batch}
 {Khi rà soát pipeline cũ trên dữ liệu thật, Silver không lọc nến chưa đóng và không loại trùng: 53.437 trên 235.970 nến bị lặp, một nến lặp tới 62 dòng. Silver còn ghi lại cả các dòng lịch sử chỉ dùng làm ngữ cảnh tính chỉ báo, nên một message xuất hiện tới 6 lần. Bronze thì ghi trùng khi batch chạy lại: sau khi dừng Spark giữa batch 49, 8.201 message bị ghi lần hai. MongoDB tạo document mới thay vì cập nhật, nên có 3.268 khóa trùng.}

@@ -11,7 +11,7 @@
 \textbf{Thành viên} & \textbf{Phần phụ trách} & \textbf{Đóng góp chính} \\
 \midrule
 Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & \goiy{...} \\
-Hải Minh            & Thu thập dữ liệu, Kafka        & \goiy{...} \\
+Hải Minh & Thu thập dữ liệu, Kafka & Rà soát và kiểm thử tầng Ingestion/Kafka KRaft; bổ sung kiểm tra dữ liệu đầu vào (\texttt{validation.py}), xử lý \texttt{BufferError} (\texttt{kafka\_utils.py}), sửa gán cứng \texttt{is\_closed} của REST, reset backoff WebSocket và viết unit test \texttt{tests/test\_ingestion.py} \\
 Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & \goiy{Sửa 12 lỗi tầng Spark; kiểm thử chịu lỗi, hiệu năng, 2 laptop, chạy trọn hệ thống; sửa lỗi mất nến và đếm cảnh báo hai lần} \\
 Dương               & Lưu trữ, Dashboard             & \goiy{...} \\
 \bottomrule
