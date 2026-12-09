@@ -37,6 +37,8 @@
 \usepackage[most]{tcolorbox}
 \usetikzlibrary{arrows.meta,positioning}
 
+\let\origunderscore\_
+\renewcommand{\_}{\origunderscore\allowbreak}
 \onehalfspacing
 \emergencystretch=3em
 \graphicspath{{figures/}}

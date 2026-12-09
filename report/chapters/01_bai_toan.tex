@@ -28,13 +28,13 @@ Bảng~\ref{tab:5v} đối chiếu bài toán với năm đặc trưng của d�
 Volume   & Luồng nến OHLCV của 5 coin khoảng 216 nghìn message mỗi ngày, tầng Bronze khoảng 20 MB mỗi ngày. Toàn bộ luồng WebSocket (nến, giao dịch, sổ lệnh) đạt khoảng 2.200 message/giây (đo ngày 3/12, 14:29--15:18 UTC), Kafka lưu ước khoảng 9 GB mỗi ngày; luồng giao dịch và sổ lệnh hiện chưa được Spark xử lý. Dữ liệu lịch sử nạp cho phân tích batch: 2.628.000 nến 1 phút. \\
 Velocity & Nến được cập nhật mỗi 1--2 giây. Độ trễ từ lúc nến 5 phút đóng đến khi Gold khung này tính xong có trung vị 133 giây, lớn nhất 140 giây. \\
 Variety  & Ba loại message từ WebSocket (kline, trade, bookTicker) và dữ liệu lịch sử từ REST, khác nhau về cấu trúc và tần suất; kết quả lưu ở hai dạng là bảng Delta trên MinIO và document trong MongoDB. \\
-Veracity & Nến chưa đóng và nến gửi trùng đều xuất hiện trong luồng: ở bản xử lý cũ, 53.437 trên 235.970 nến bị lặp, một nến lặp tới 62 lần. Khi mất kết nối còn thiếu nến, làm chỉ báo tính sai. Cách xử lý ở các chương 3 và 4. \\
+Veracity & Dữ liệu đầu ra chính xác: chỉ giữ nến đã đóng, mỗi nến đúng một dòng, nến thiếu khi mất kết nối được lấy bù qua REST. Silver đạt 18.816 / 18.816 nến, không trùng, không thiếu; qua 3 sự cố mất kết nối, số nến mất là 0. Cách xử lý ở các chương 3 và 4. \\
 Value    & Chỉ báo trên 6 khung thời gian (1 phút đến 1 ngày), cảnh báo qua webhook hoặc email (26/26 cảnh báo đến nơi, độ trễ p95 5,3 giây), bảng điều khiển và các phân tích lịch sử. \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Khối lượng dữ liệu thực tế còn nằm trong phạm vi một máy, nhưng cách thiết kế (Kafka tách nguồn khỏi xử lý, Spark chạy theo micro-batch trên cụm có thể thêm worker, Delta Lake trên MinIO tách lưu trữ khỏi tính toán) không phụ thuộc vào quy mô đó. Chương 4 chạy cụm Spark trên hai máy để kiểm tra việc thêm worker và chịu lỗi.
+Khối lượng dữ liệu thực tế còn nằm trong phạm vi một máy, nhưng cách thiết kế (Kafka tách nguồn khỏi xử lý, Spark chạy theo micro-batch trên cụm có thể thêm worker, Delta Lake trên MinIO tách lưu trữ khỏi tính toán) không phụ thuộc vào quy mô đó. Nhờ vậy hệ thống dự kiến có thể triển khai trên nhiều máy khi khối lượng dữ liệu tăng.
 
 \section{Phạm vi và giới hạn}
 

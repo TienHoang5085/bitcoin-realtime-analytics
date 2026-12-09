@@ -43,7 +43,7 @@ Module \texttt{ingestion/scheduler.py} khởi tạo \texttt{BackgroundScheduler}
 \end{itemize}
 
 \section{Kafka}
-Broker Kafka trong \texttt{docker-compose.yml} sử dụng image \texttt{confluentinc/cp-kafka:7.7.1} chạy chế độ KRaft kết hợp (\texttt{KAFKA\_PROCESS\_ROLES: broker,controller}, \texttt{KAFKA\_NODE\_ID: 1}). Hệ thống cấu hình cơ chế định tuyến hai lớp: listener nội bộ \texttt{PLAINTEXT} tại \texttt{kafka:29092} cho toàn bộ container trong mạng Docker \texttt{crypto-net} (Ingestion, Spark, Alert Consumer, \texttt{kafka-init}), và listener \texttt{PLAINTEXT\_HOST} tại \texttt{localhost:9092} cho các công cụ chạy từ máy host; luồng đồng thuận Raft được tách riêng trên cổng \texttt{9093} (\texttt{CONTROLLER}). Bộ nhớ JVM Heap được giới hạn cố định \texttt{-Xmx512M -Xms512M} trong giới hạn container 768 MB và thời gian lưu giữ bản tin là 168 giờ (7 ngày).
+Broker Kafka chạy chế độ KRaft kết hợp (\texttt{KAFKA\_PROCESS\_ROLES: broker,controller}, \texttt{KAFKA\_NODE\_ID: 1}) với image \texttt{confluentinc/\allowbreak cp-kafka:7.7.1} khai báo trong \texttt{docker-\allowbreak compose.yml}. Hệ thống cấu hình cơ chế định tuyến hai lớp: listener nội bộ \texttt{PLAINTEXT} tại \texttt{kafka:29092} cho toàn bộ container trong mạng Docker \texttt{crypto-net} (Ingestion, Spark, Alert Consumer, \texttt{kafka-init}), và listener \texttt{PLAINTEXT\_HOST} tại \texttt{localhost:9092} cho các công cụ chạy từ máy host; luồng đồng thuận Raft được tách riêng trên cổng \texttt{9093} (\texttt{CONTROLLER}). Bộ nhớ JVM Heap được giới hạn cố định \texttt{-Xmx512M -Xms512M} trong giới hạn container 768 MB và thời gian lưu giữ bản tin là 168 giờ (7 ngày).
 
 \paragraph{Cấu hình Producer và chống mất bản tin.} Cả WebSocket Producer và REST Producer đều dùng \texttt{confluent\_kafka.Producer} khởi tạo từ \texttt{PRODUCER\_CONFIG} trong \texttt{ingestion/kafka\_config.py} (bảng~\ref{tab:kafka-producer}). Do bật \texttt{enable.idempotence=True}, thư viện \texttt{librdkafka} tự động áp dụng \texttt{acks=all} để bảo đảm broker xác nhận ghi thành công và tránh sinh bản tin trùng khi producer tự thử lại. Ngoài ra, hàm \texttt{produce\_with\_retry()} trong \texttt{ingestion/kafka\_utils.py} xử lý ngoại lệ \texttt{BufferError} (khi bộ đệm cục bộ đầy dưới tải cao) bằng cách gọi \texttt{producer.flush(timeout=10.0)} rồi gửi lại một lần thay vì bỏ qua bản tin như bản cũ.
 
@@ -69,7 +69,31 @@ Broker Kafka trong \texttt{docker-compose.yml} sử dụng image \texttt{conflue
 \paragraph{Hạn chế hiện tại.} Cụm Kafka hiện chỉ có \textbf{một broker duy nhất} nên toàn bộ topic nghiệp vụ và topic hệ thống (\texttt{\_\_consumer\_offsets}, \texttt{\_\_transaction\_state}) đều phải hạ hệ số nhân bản và \texttt{MIN\_ISR} xuống 1; đây là điểm lỗi duy nhất (\textit{single point of failure}) của tầng hàng đợi. Bên cạnh đó, service \texttt{kafka} trong \texttt{docker-compose.yml} \textbf{chưa gắn named volume} vào thư mục \texttt{/var/lib/kafka/data}, nên dữ liệu log và metadata KRaft nằm trên lớp lưu trữ tạm của container: lệnh \texttt{docker compose restart} vẫn giữ dữ liệu, nhưng \texttt{docker compose down} sẽ xóa toàn bộ message và đòi hỏi \texttt{kafka-init} tạo lại 5 topic khi bật lại.
 
 \section{Xử lý dữ liệu với Spark}
-Toàn bộ xử lý luồng nằm trong một file, \texttt{spark/jobs/unified\_streaming.py}. Các tham số chính: đọc topic \texttt{raw-ohlcv} từ Kafka, mỗi 2 phút một micro-batch, tối đa 50.000 message mỗi batch, checkpoint lưu trên MinIO (\texttt{s3a://crypto-lake/checkpoints/unified\_streaming}). Spark 3.5.2 chạy ở chế độ Standalone với một worker 2 core, driver 512 MB.
+Toàn bộ xử lý luồng nằm trong một file, \texttt{spark/jobs/unified\_streaming.py}, chạy trên Spark 3.5.2. Bảng~\ref{tab:spark-config} gom các tham số cấu hình của job (đặt trong \texttt{spark/utils/spark\_session.py}, lệnh \texttt{spark-submit} trong \texttt{docker-compose.yml} và đầu file job).
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\caption{Cấu hình job Spark streaming}
+\label{tab:spark-config}
+\begin{tabularx}{\textwidth}{L{4.2cm} L{4.4cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Tham số} & \textbf{Giá trị} & \textbf{Ghi chú} \\
+\midrule
+Nguồn & Kafka, topic \texttt{raw-ohlcv} & \texttt{startingOffsets=earliest}: checkpoint mới đọc từ đầu topic; \texttt{failOnDataLoss=false}: message đã bị Kafka xóa theo thời hạn lưu thì bỏ qua thay vì dừng job \\
+Trigger (\texttt{processingTime}) & 2 phút & Đánh đổi ở bảng~\ref{tab:thiet-ke-spark} \\
+\texttt{maxOffsetsPerTrigger} & 50.000 message & Giới hạn kích thước batch khi có nhiều message dồn lại, ví dụ sau khi Spark dừng lâu \\
+Checkpoint & \texttt{s3a://crypto-lake/\allowbreak checkpoints/\allowbreak unified\_streaming} & Lưu offset Kafka và tiến độ batch trên MinIO \\
+Cụm & Standalone: 1 Master, 1 Worker (2 core, 2 GB) & Có thể thêm worker ở máy khác \\
+Executor & 1 GB, 2 core & \\
+Driver & 512 MB & \\
+\texttt{spark.sql.shuffle.\allowbreak partitions} & 4 (mặc định 200) & Dữ liệu mỗi batch nhỏ, 200 partition chỉ sinh thêm task gần như rỗng \\
+Lịch sử giao diện Spark & 100 job, 100 stage, 50 truy vấn SQL & Mặc định 1.000; giảm để driver không đầy bộ nhớ (bảng~\ref{tab:l9}) \\
+Ngữ cảnh chỉ báo & 100 nến 1 phút (Silver), 100 khung (Gold) & Đọc thêm mỗi batch cho từng coin và khung \\
+Khởi động lại khi lỗi & Sau 30 giây; thoát sau 10 lần lỗi liên tiếp & Bộ đếm về 0 khi có một batch thành công \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \subsection{Bronze}
 Bronze là bản sao thô của những gì Kafka nhận được. Job đọc JSON theo schema 18 trường, bỏ các dòng thiếu \texttt{symbol}, \texttt{open\_time} hoặc \texttt{close}, nhưng giữ cả nến chưa đóng và bản gửi trùng để sau này đối chiếu. Mỗi dòng mang thêm topic, partition và offset Kafka (\texttt{\_kafka\_topic}, \texttt{\_kafka\_partition}, \texttt{\_kafka\_offset}), nên có thể truy ngược từng dòng về message gốc. Bảng chia partition theo \texttt{symbol} và \texttt{partition\_date}.
@@ -108,9 +132,33 @@ RSI và MACD dùng SMA chứ không dùng EMA, nên giá trị khác các nền 
 
 \subsection{Chịu lỗi và hiệu năng}
 \label{sec:chiu-loi-spark}
-\paragraph{Chạy lại batch lỗi.} Bản cũ bắt lỗi rồi bỏ qua batch, trong khi checkpoint vẫn tiến lên, nên dữ liệu có trong Delta nhưng thiếu trong MongoDB và không bao giờ được xử lý lại. Bản mới để lỗi nổi lên khiến truy vấn dừng, sau 30 giây tự khởi động lại và chạy lại đúng batch đó từ checkpoint. Lỗi khi đọc lịch sử và khi ghi MongoDB cũng không còn bị nuốt. Cách này an toàn nhờ mọi bước ghi đều idempotent: Bronze theo \texttt{txnVersion}, Silver và Gold theo \texttt{MERGE}, MongoDB theo upsert.
+\paragraph{Chạy lại batch lỗi.} Nếu bắt lỗi rồi bỏ qua, Spark vẫn coi batch là xong và checkpoint tiến lên; một batch hỏng giữa chừng (ví dụ đã ghi Delta nhưng MongoDB đang tắt) sẽ thiếu dữ liệu ở MongoDB và không bao giờ được xử lý lại. Để tránh điều này, job để lỗi nổi lên khiến truy vấn dừng, sau 30 giây tự khởi động lại và chạy lại đúng batch đó từ checkpoint. Lỗi khi đọc lịch sử và khi ghi MongoDB cũng được để nổi lên như vậy, không chỉ ghi log. Cách này an toàn với dữ liệu nến vì mọi bước ghi nến đều idempotent; riêng phần cảnh báo thì chưa (bảng~\ref{tab:ghi-lai}).
 
-\paragraph{Thời gian batch tăng dần.} Ở bản cũ, thời gian mỗi batch tăng từ khoảng 25 giây lên 253 giây và driver có lúc hết bộ nhớ. Đếm số job Spark và đọc log GC cho thấy ba nguyên nhân (bảng~\ref{tab:l9}).
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các đích ghi của một batch và kết quả khi batch chạy lại}
+\label{tab:ghi-lai}
+\begin{tabularx}{\textwidth}{L{3.9cm} >{\raggedright\arraybackslash}X L{3.4cm}}
+\toprule
+\textbf{Đích ghi} & \textbf{Cách ghi và khóa} & \textbf{Khi batch chạy lại} \\
+\midrule
+Delta \texttt{bronze/ohlcv} & Append kèm \texttt{txnAppId = bronze-<mã truy vấn>}, \texttt{txnVersion = batch\_id} & Delta bỏ qua lần ghi đã commit, không trùng \\
+Delta \texttt{silver/ohlcv} & \texttt{MERGE} theo (\texttt{symbol}, \texttt{interval}, \texttt{open\_time}), chỉ cập nhật khi \texttt{ingest\_time} mới hơn hoặc bằng bản đang có & Không trùng; bản nhận trước không đè bản nhận sau \\
+Delta \texttt{gold/ohlcv} & \texttt{MERGE} theo (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}), ghi đè mọi cột & Không trùng; nến được tính lại từ Silver \\
+MongoDB \texttt{gold\_ohlcv} & Upsert theo khóa của Gold, có unique index trên khóa này & Không trùng \\
+\midrule
+Kafka \texttt{alert-events} & Append & Có thể lặp \\
+Delta \texttt{gold/alert\_events} & Append & Có thể lặp \\
+MongoDB \texttt{alert\_events} & Append & Có thể lặp \\
+MongoDB \texttt{alert\_rules} & \texttt{\$set} \texttt{last\_triggered\_at}, \texttt{\$inc} \texttt{trigger\_count} & \texttt{trigger\_count} có thể tăng thừa \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Bốn đích ghi cảnh báo không idempotent vì hai lý do. Thứ nhất, mỗi cảnh báo nhận một \texttt{alert\_id} ngẫu nhiên (\texttt{uuid()}) lúc đánh giá, nên lần chạy lại sinh \texttt{alert\_id} mới và phía nhận không dựa vào nó để lọc trùng được. Thứ hai, các lần ghi đều là append. Cooldown của luật làm giảm khả năng lặp: nếu Spark dừng sau khi đã cập nhật \texttt{last\_triggered\_at}, lần chạy lại thấy luật còn trong cooldown và không bắn lại; cảnh báo chỉ lặp khi Spark dừng trong khoảng từ lúc gửi Kafka đến lúc cập nhật cooldown. Ngược lại, lỗi trong bước cảnh báo chỉ được ghi log rồi bỏ qua, batch vẫn được commit, nên cảnh báo của batch đó có thể bị mất. Hướng sửa là tạo \texttt{alert\_id} từ (\texttt{rule\_id}, \texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}) và upsert theo khóa này.
+
+\paragraph{Thời gian batch tăng dần.} Khi chạy lâu, thời gian mỗi batch từng tăng từ khoảng 25 giây lên 253 giây và driver có lúc hết bộ nhớ. Đếm số job Spark và đọc log GC cho thấy ba nguyên nhân; bảng~\ref{tab:l9} liệt kê từng nguyên nhân và cách job tránh nó.
 
 \begin{table}[H]
 \centering
@@ -138,7 +186,7 @@ Kết quả đo trên cụm đúng cấu hình \texttt{docker-compose.yml} và c
 Job streaming chỉ giữ dữ liệu từ lúc nó bắt đầu chạy, nên không đủ để phân tích dài hạn. Nhóm thêm ba job batch trong \texttt{spark/jobs/}, chạy theo yêu cầu và dùng chung bố cục cột của bảng Silver:
 
 \begin{itemize}
-    \item \texttt{load\_history.py} nạp nến 1 phút từ kho dữ liệu công khai của Binance (data.binance.vision) vào một bảng Delta riêng. Mỗi file tải về được kiểm tra bằng SHA-256 theo file checksum đi kèm trước khi đọc. Job chạy ở chế độ local, nạp 5 coin từ 11/2025 đến 10/2026, tổng cộng 2.628.000 nến.
+    \item \texttt{load\_history.py} nạp nến 1 phút từ kho dữ liệu công khai của Binance (\texttt{data.\allowbreak binance.\allowbreak vision}) vào một bảng Delta riêng. Mỗi file tải về được kiểm tra bằng SHA-256 theo file checksum đi kèm trước khi đọc. Job chạy ở chế độ local, nạp 5 coin từ 11/2025 đến 10/2026, tổng cộng 2.628.000 nến.
     \item \texttt{batch\_analytics.py} dùng Spark SQL tính ba bảng kết quả từ nến 1 phút: (1) thống kê theo ngày cho mỗi coin gồm OHLC, khối lượng, lợi nhuận, độ biến động thực tế $\sigma_{\text{1m}}\sqrt{1440}$ và tỉ lệ số phút có dữ liệu; (2) tương quan lợi nhuận theo giờ giữa mọi cặp coin; (3) tỉ lệ khối lượng theo giờ trong ngày. Mỗi bảng được ghi đè vào Delta (\texttt{gold/analytics\_*}) và MongoDB (collection \texttt{analytics\_*}), nên chạy lại cho cùng kết quả.
     \item \texttt{query\_benchmark.py} đo thời gian bốn truy vấn trên cùng một dữ liệu được bố trí file theo ba cách: (A) nhiều file nhỏ, giống bảng Silver sau nhiều lần \texttt{MERGE}; (B) bảng A sau \texttt{OPTIMIZE}; (C) chia partition theo coin rồi \texttt{OPTIMIZE ZORDER BY (open\_time)}. Mỗi truy vấn chạy một lần khởi động nóng rồi lấy trung vị của ba lần đo.
 \end{itemize}

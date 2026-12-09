@@ -6,14 +6,14 @@
 \footnotesize
 \caption{Phân công thành viên}
 \label{tab:phan-cong}
-\begin{tabularx}{\textwidth}{L{3.6cm} L{3.6cm} X}
+\begin{tabularx}{\textwidth}{L{3.1cm} L{3.1cm} X C{2.1cm}}
 \toprule
-\textbf{Thành viên} & \textbf{Phần phụ trách} & \textbf{Đóng góp chính} \\
+\textbf{Thành viên} & \textbf{Phần phụ trách} & \textbf{Đóng góp chính} & \textbf{Mức độ hoàn thành} \\
 \midrule
-Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & \goiy{...} \\
-Hải Minh & Thu thập dữ liệu, Kafka & Rà soát và kiểm thử tầng Ingestion/Kafka KRaft; bổ sung kiểm tra dữ liệu đầu vào (\texttt{validation.py}), xử lý \texttt{BufferError} (\texttt{kafka\_utils.py}), sửa gán cứng \texttt{is\_closed} của REST, reset backoff WebSocket và viết unit test \texttt{tests/test\_ingestion.py} \\
-Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & Rà soát pipeline Spark và sửa 12 lỗi (trùng nến, chỉ báo theo khung, ghi trùng khi chạy lại, batch lỗi bị bỏ qua, thời gian batch tăng dần); viết job batch \texttt{load\_history.py}, \texttt{batch\_analytics.py}, \texttt{query\_benchmark.py}; kiểm thử chịu lỗi (sự cố lưu trữ, cụm 2 laptop), hiệu năng và chạy trọn hệ thống với dữ liệu thật; sửa lỗi mất nến khi mất kết nối và lỗi đếm cảnh báo hai lần \\
-Dương               & Lưu trữ, Dashboard             & \goiy{...} \\
+Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & \goiy{...} & 100\% \\
+Hải Minh & Thu thập dữ liệu, Kafka & Rà soát và kiểm thử tầng Ingestion/Kafka KRaft; bổ sung kiểm tra dữ liệu đầu vào (\texttt{validation.py}), xử lý \texttt{BufferError} (\texttt{kafka\_utils.py}), sửa gán cứng \texttt{is\_closed} của REST, reset backoff WebSocket và viết unit test \texttt{tests/test\_ingestion.py} & 100\% \\
+Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & Rà soát pipeline Spark và sửa 12 lỗi (trùng nến, chỉ báo theo khung, ghi trùng khi chạy lại, batch lỗi bị bỏ qua, thời gian batch tăng dần); viết job batch \texttt{load\_history.py}, \texttt{batch\_analytics.py}, \texttt{query\_benchmark.py}; kiểm thử chịu lỗi (sự cố lưu trữ, cụm 2 laptop), hiệu năng và chạy trọn hệ thống với dữ liệu thật; sửa lỗi mất nến khi mất kết nối và lỗi đếm cảnh báo hai lần & 100\% \\
+Dương               & Lưu trữ, Dashboard             & \goiy{...} & 100\% \\
 \bottomrule
 \end{tabularx}
 \end{table}

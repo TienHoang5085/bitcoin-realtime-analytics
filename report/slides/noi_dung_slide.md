@@ -191,7 +191,7 @@ Biểu đồ cột (thang log), thời gian tính bằng giây:
 | OHLC theo ngày, cả năm | 147,8 | 24,1 | 0,79 |
 | Quét toàn bộ | 150,6 | 20,5 | 0,40 |
 
-- **Ô số:** OPTIMIZE nhanh hơn 6–7 lần (A so với B); Z-order nhanh hơn nữa 30–50 lần (B so với C).
+- **Ô số** (truy vấn quét cả năm): OPTIMIZE nhanh hơn 6–7 lần (A so với B); Z-order nhanh hơn nữa 30–50 lần (B so với C). Truy vấn tương quan 1 tháng được lợi ít hơn: khoảng 3,7 lần và 1,9 lần.
 - **Truy vấn hẹp** nhanh ở cả ba cách nhờ bỏ qua partition và thống kê min/max của Delta.
 - **Các bảng thật** hiện có file trung bình 17–139 KB, nên cần chạy OPTIMIZE định kỳ.
 
@@ -268,7 +268,7 @@ Dữ liệu Binance thật, 5 coin, 2 giờ 50 phút, 4 sự cố theo lịch, c
 |---|---|---|
 | Pipeline chạy liên tục, 0 lệch, 0 trùng so với số tính lại | Kafka 1 broker; Spark Master không có recovery mode | Kafka nhiều broker, Master HA bằng ZooKeeper |
 | Tự phục hồi qua 4 loại sự cố khi chạy trọn hệ thống | Nến đến muộn không làm tính lại chỉ báo các nến sau | OPTIMIZE định kỳ cho các bảng thật |
-| Phân tích 1 năm dữ liệu; Z-order nhanh hơn 30–50 lần so với chỉ OPTIMIZE | Chưa xử lý luồng trade và orderbook | Xử lý trade, orderbook; đưa job batch vào lịch chạy |
+| Phân tích 1 năm dữ liệu; truy vấn quét cả năm nhanh hơn 30–50 lần với Z-order so với chỉ OPTIMIZE | Chưa xử lý luồng trade và orderbook | Xử lý trade, orderbook; đưa job batch vào lịch chạy |
 
 ### 20. Xin cảm ơn
 
