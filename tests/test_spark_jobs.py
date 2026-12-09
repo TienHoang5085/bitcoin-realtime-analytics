@@ -3,15 +3,14 @@ tests/test_spark_jobs.py
 Integration tests for Spark jobs — require a local SparkSession.
 Run with:  pytest tests/test_spark_jobs.py -m spark -v
 
-These tests spin up a local Spark session (local[2]) and exercise the core
-transformation logic from silver_clean.py and gold_aggregate.py without
-hitting S3/MinIO or Kafka. Delta Lake writes go to a temp directory.
+These tests spin up a local Spark session (local[2]) and run the indicator
+UDFs inside Spark. The tests for silver_clean.py and gold_aggregate.py were
+removed together with those jobs, which unified_streaming.py replaced.
 """
 
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
 
 import pytest
 
@@ -29,7 +28,6 @@ pyspark = pytest.importorskip("pyspark", reason="PySpark not installed – skipp
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import DoubleType, IntegerType, StringType, TimestampType
 
 
 # ─────────────────────────────────────────────
@@ -70,222 +68,6 @@ def spark():
     session.sparkContext.setLogLevel("ERROR")
     yield session
     session.stop()
-
-
-@pytest.fixture
-def raw_bronze_df(spark):
-    """Create a small Bronze-like DataFrame for testing."""
-    data = [
-        ("BTCUSDT", datetime(2024, 1, 15, 12, 0, 0), datetime(2024, 1, 15, 12, 0, 0),
-         "1m", 37000.0, 37100.0, 36950.0, 37050.0, 10.5, 388525.5, 250, 5.2,
-         True, "websocket", "2024-01-15",
-         datetime(2024, 1, 15, 12, 1, 0)),
-        # Duplicate – should be removed in silver_clean
-        ("BTCUSDT", datetime(2024, 1, 15, 12, 0, 0), datetime(2024, 1, 15, 12, 0, 0),
-         "1m", 37000.0, 37100.0, 36950.0, 37050.0, 10.5, 388525.5, 250, 5.2,
-         True, "websocket", "2024-01-15",
-         datetime(2024, 1, 15, 12, 1, 5)),
-        # Null close – should be filtered out
-        ("BTCUSDT", datetime(2024, 1, 15, 12, 1, 0), datetime(2024, 1, 15, 12, 1, 0),
-         "1m", None, None, None, None, None, None, None, None,
-         False, "websocket", "2024-01-15",
-         datetime(2024, 1, 15, 12, 2, 0)),
-        ("ETHUSDT", datetime(2024, 1, 15, 12, 0, 0), datetime(2024, 1, 15, 12, 0, 0),
-         "1m", 2200.0, 2210.0, 2195.0, 2205.0, 50.0, 110250.0, 120, 25.0,
-         True, "websocket", "2024-01-15",
-         datetime(2024, 1, 15, 12, 1, 0)),
-    ]
-    columns = [
-        "symbol", "open_time", "event_time", "interval",
-        "open", "high", "low", "close",
-        "volume", "quote_volume", "trade_count", "taker_buy_base_vol",
-        "is_closed", "source", "partition_date", "ingest_time",
-    ]
-    return spark.createDataFrame(data, columns)
-
-
-# ─────────────────────────────────────────────
-# Silver Clean Tests
-# ─────────────────────────────────────────────
-
-@pytest.mark.spark
-class TestSilverClean:
-
-    def test_deduplication_removes_duplicates(self, spark, raw_bronze_df):
-        from spark.jobs.silver_clean import clean
-        result = clean(raw_bronze_df)
-        btc_rows = result.filter(F.col("symbol") == "BTCUSDT").count()
-        # Duplicate and null row both removed → 1 valid BTC row
-        assert btc_rows == 1
-
-    def test_null_close_rows_filtered(self, spark, raw_bronze_df):
-        from spark.jobs.silver_clean import clean
-        result = clean(raw_bronze_df)
-        null_close = result.filter(F.col("close").isNull()).count()
-        assert null_close == 0
-
-    def test_partition_date_is_date_type(self, spark, raw_bronze_df):
-        from spark.jobs.silver_clean import clean
-        result = clean(raw_bronze_df)
-        field = [f for f in result.schema.fields if f.name == "partition_date"][0]
-        from pyspark.sql.types import DateType
-        assert isinstance(field.dataType, DateType)
-
-    def test_price_columns_are_double(self, spark, raw_bronze_df):
-        from spark.jobs.silver_clean import clean
-        result = clean(raw_bronze_df)
-        schema = {f.name: f.dataType for f in result.schema.fields}
-        for col in ("open", "high", "low", "close", "volume"):
-            assert isinstance(schema[col], DoubleType), f"{col} should be DoubleType"
-
-    def test_negative_price_filtered(self, spark):
-        """Rows with negative close price should be dropped."""
-        from spark.jobs.silver_clean import clean
-        data = [
-            ("BTCUSDT", datetime(2024, 1, 15, 12, 0, 0), datetime(2024, 1, 15, 12, 0, 0),
-             "1m", 37000.0, 37100.0, 36950.0, -100.0, 10.5, 0.0, 250, 5.2,
-             True, "websocket", "2024-01-15", datetime(2024, 1, 15, 12, 1, 0)),
-        ]
-        columns = [
-            "symbol", "open_time", "event_time", "interval",
-            "open", "high", "low", "close", "volume", "quote_volume",
-            "trade_count", "taker_buy_base_vol", "is_closed", "source",
-            "partition_date", "ingest_time",
-        ]
-        df = spark.createDataFrame(data, columns)
-        result = clean(df)
-        assert result.count() == 0
-
-    def test_enrich_adds_ma_columns(self, spark, raw_bronze_df):
-        from spark.jobs.silver_clean import clean, enrich_indicators
-        cleaned = clean(raw_bronze_df)
-        # Need enough rows for indicators; generate 30 rows for BTCUSDT
-        rows = []
-        for i in range(30):
-            rows.append((
-                "BTCUSDT",
-                datetime(2024, 1, 15, 12, i, 0), datetime(2024, 1, 15, 12, i, 0),
-                "1m", 37000.0 + i, 37100.0 + i, 36950.0 + i, 37050.0 + i,
-                10.5, 388525.5, 250, 5.2, True, "websocket", "2024-01-15",
-                datetime(2024, 1, 15, 12, i + 1, 0),
-            ))
-        big_df = spark.createDataFrame(rows, raw_bronze_df.columns)
-        big_cleaned = clean(big_df)
-        enriched = enrich_indicators(big_cleaned)
-
-        cols = set(enriched.columns)
-        for expected in ("ma7", "ma25", "bb_upper", "bb_lower", "volume_ratio", "prev_close"):
-            assert expected in cols, f"Expected column '{expected}' missing from enriched DF"
-
-
-# ─────────────────────────────────────────────
-# Gold Aggregate Tests
-# ─────────────────────────────────────────────
-
-@pytest.fixture
-def silver_df_30rows(spark):
-    """30 rows of clean Silver data for aggregation tests."""
-    rows = []
-    for i in range(30):
-        rows.append((
-            "BTCUSDT", "1m",
-            datetime(2024, 1, 15, 12, i, 0), datetime(2024, 1, 15, 12, i, 59),
-            37000.0 + i, 37100.0 + i, 36950.0 + i, 37050.0 + i,
-            10.5 + i * 0.1, 388525.5, 250,
-            36800.0, 37200.0, 38000.0, 0.0, 37000.0,
-            28.0, -50.0, -45.0, 38200.0, 36000.0, 150.0, "HAMMER",
-            2.1, "2024-01-15", datetime(2024, 1, 15, 12, i + 1, 0),
-        ))
-    columns = [
-        "symbol", "interval", "open_time", "close_time",
-        "open", "high", "low", "close", "volume", "quote_volume", "trade_count",
-        "ma7", "ma25", "bb_upper", "bb_lower", "bb_middle",
-        "rsi_14", "macd", "macd_signal", "bb_upper2", "bb_lower2", "atr_14",
-        "candle_pattern", "volume_ratio", "partition_date", "ingest_time",
-    ]
-    # Simpler schema for aggregation test
-    simple_rows = []
-    for i in range(30):
-        simple_rows.append((
-            "BTCUSDT", datetime(2024, 1, 15, 12, i, 0),
-            37000.0 + i, 37100.0 + i, 36950.0 + i, 37050.0 + i,
-            10.5 + i * 0.1, 388525.5, 250,
-            36800.0, 37200.0, 37000.0,
-            28.0, -50.0, -45.0, 38000.0, 36000.0, 150.0,
-            "HAMMER", 2.1, "2024-01-15",
-        ))
-    simple_cols = [
-        "symbol", "open_time", "open", "high", "low", "close",
-        "volume", "quote_volume", "trade_count",
-        "ma7", "ma25", "ma99", "rsi_14", "macd", "macd_signal",
-        "bb_upper", "bb_lower", "atr_14", "candle_pattern", "volume_ratio",
-        "partition_date",
-    ]
-    return spark.createDataFrame(simple_rows, simple_cols)
-
-
-@pytest.mark.spark
-class TestGoldAggregate:
-
-    def test_resample_produces_fewer_rows(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv
-        result = resample_ohlcv(silver_df_30rows, "5m", 5 * 60)
-        # 30 minutes of 1m data → max 6 five-minute windows
-        assert result.count() <= 6
-
-    def test_resample_columns_present(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv
-        result = resample_ohlcv(silver_df_30rows, "5m", 5 * 60)
-        required = {"symbol", "timeframe", "window_start", "window_end",
-                    "open", "high", "low", "close", "volume"}
-        assert required.issubset(set(result.columns))
-
-    def test_resample_high_gte_low(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv
-        result = resample_ohlcv(silver_df_30rows, "5m", 5 * 60)
-        invalid = result.filter(F.col("high") < F.col("low")).count()
-        assert invalid == 0
-
-    def test_resample_timeframe_label_correct(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv
-        result = resample_ohlcv(silver_df_30rows, "1h", 3600)
-        timeframes = [r.timeframe for r in result.select("timeframe").collect()]
-        assert all(tf == "1h" for tf in timeframes)
-
-    def test_window_functions_add_vwap(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv, apply_window_functions
-        resampled = resample_ohlcv(silver_df_30rows, "5m", 5 * 60)
-        result    = apply_window_functions(resampled)
-        assert "vwap" in result.columns
-        # VWAP should be a positive number close to the price range
-        vwap_vals = [r.vwap for r in result.select("vwap").collect() if r.vwap is not None]
-        for v in vwap_vals:
-            assert v > 30000, f"VWAP {v} seems too low for BTCUSDT"
-
-    def test_window_functions_add_price_rank(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv, apply_window_functions
-        resampled = resample_ohlcv(silver_df_30rows, "5m", 5 * 60)
-        result    = apply_window_functions(resampled)
-        assert "price_rank" in result.columns
-
-    def test_pivot_returns_symbol_column(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv, apply_window_functions, pivot_metrics
-        resampled = resample_ohlcv(silver_df_30rows, "1h", 3600)
-        windowed  = apply_window_functions(resampled)
-        pivoted   = pivot_metrics(windowed)
-        # The pivoted DF should have a column named after the symbol
-        assert "BTCUSDT" in pivoted.columns or "window_start" in pivoted.columns
-
-    def test_unpivot_produces_metric_column(self, spark, silver_df_30rows):
-        from spark.jobs.gold_aggregate import resample_ohlcv, apply_window_functions, unpivot_metrics
-        resampled = resample_ohlcv(silver_df_30rows, "5m", 5 * 60)
-        windowed  = apply_window_functions(resampled)
-        long_df   = unpivot_metrics(windowed)
-        assert "metric_name" in long_df.columns
-        assert "metric_value" in long_df.columns
-        metric_names = {r.metric_name for r in long_df.select("metric_name").distinct().collect()}
-        assert "close" in metric_names
-        assert "rsi_14" in metric_names
 
 
 # ─────────────────────────────────────────────
