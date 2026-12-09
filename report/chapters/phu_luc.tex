@@ -12,7 +12,7 @@
 \midrule
 Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & \goiy{...} \\
 Hải Minh & Thu thập dữ liệu, Kafka & Rà soát và kiểm thử tầng Ingestion/Kafka KRaft; bổ sung kiểm tra dữ liệu đầu vào (\texttt{validation.py}), xử lý \texttt{BufferError} (\texttt{kafka\_utils.py}), sửa gán cứng \texttt{is\_closed} của REST, reset backoff WebSocket và viết unit test \texttt{tests/test\_ingestion.py} \\
-Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & \goiy{Sửa 12 lỗi tầng Spark; kiểm thử chịu lỗi, hiệu năng, 2 laptop, chạy trọn hệ thống; sửa lỗi mất nến và đếm cảnh báo hai lần} \\
+Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & Rà soát pipeline Spark và sửa 12 lỗi (trùng nến, chỉ báo theo khung, ghi trùng khi chạy lại, batch lỗi bị bỏ qua, thời gian batch tăng dần); viết job batch \texttt{load\_history.py}, \texttt{batch\_analytics.py}, \texttt{query\_benchmark.py}; kiểm thử chịu lỗi (sự cố lưu trữ, cụm 2 laptop), hiệu năng và chạy trọn hệ thống với dữ liệu thật; sửa lỗi mất nến khi mất kết nối và lỗi đếm cảnh báo hai lần \\
 Dương               & Lưu trữ, Dashboard             & \goiy{...} \\
 \bottomrule
 \end{tabularx}

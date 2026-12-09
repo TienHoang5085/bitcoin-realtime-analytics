@@ -146,7 +146,50 @@ Cách A mô phỏng nhiều lần ghi nhỏ (8 file mỗi ngày mỗi coin); cá
 Các bảng thật hiện có file rất nhỏ: Bronze 445 file (trung bình 64 KB), Silver 440 file (139 KB), Gold 917 file (17 KB). Hướng cải thiện là chia partition theo coin (hoặc theo tháng) và chạy \texttt{OPTIMIZE} định kỳ. Về time travel, phiên bản trước \texttt{OPTIMIZE} (v0) vẫn đọc được và cả hai phiên bản đều có 2.628.000 dòng. Hạn chế: chỉ có một worker; dữ liệu lịch sử nạp thẳng vào Delta, không đi qua Kafka và job streaming.
 
 \section{Chạy trọn hệ thống với dữ liệu thật}
-\goiy{2 giờ 50 phút, 5 coin, có lồng sự cố. Silver 34.056 nến, Gold 9.890 khung, MongoDB 9.890 document, 0 lệch; cảnh báo 26/26 tới webhook, p95 5,3 giây. Nêu các lỗi tìm được và dẫn sang chương 5.}
+Các phép thử ở trên kiểm từng phần riêng. Để kiểm cả chuỗi Binance $\rightarrow$ Ingestion $\rightarrow$ Kafka $\rightarrow$ Spark $\rightarrow$ Delta Lake và MongoDB $\rightarrow$ Dashboard cùng chuỗi cảnh báo, nhóm chạy toàn bộ hệ thống với dữ liệu Binance thật của 5 coin trong 2 giờ 50 phút (16:14 đến 19:04 UTC ngày 2/12/2026), trên một máy 15,2 GB RAM với một worker. Job Spark ghi vào đường dẫn và database riêng (\texttt{e2e/}, \texttt{crypto\_analytics\_e2e}); luật cảnh báo gửi tới một webhook nội bộ thay vì email. Kịch bản và script đo nằm ở \texttt{tests/e2e/}.
+
+Trong lúc chạy, bốn sự cố được gây ra theo lịch, cách nhau 30 phút: F1 tắt Ingestion 5 phút, F2 khởi động lại Kafka, F3 kill job Spark 60 giây, F4 dừng toàn bộ hệ thống 60 giây rồi bật lại. Các đại lượng đo được:
+\begin{itemize}
+    \item \textbf{Độ trễ:} \texttt{aggregated\_at} trừ \texttt{window\_end} của từng khung 5 phút trong Gold, tức thời gian từ lúc nến đóng đến lúc Spark tính xong.
+    \item \textbf{Độ đủ:} so nến 1 phút trong Silver với API \texttt{klines} của Binance (thiếu, thừa, sai giá trị).
+    \item \textbf{Độ đúng:} tính lại Silver và Gold từ Bronze bằng script độc lập rồi so từng dòng.
+    \item \textbf{Độ tươi:} cứ 30 giây ghi lại khung 5 phút mới nhất trong MongoDB, nhất là quanh các sự cố.
+    \item \textbf{Cảnh báo:} số cảnh báo ở Kafka, MongoDB và webhook; độ trễ từ lúc kích hoạt đến lúc webhook nhận.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Kết quả chạy trọn hệ thống 2 giờ 50 phút (giờ UTC)}
+\label{tab:e2e}
+\begin{tabularx}{\textwidth}{L{5.4cm} X}
+\toprule
+\textbf{Hạng mục} & \textbf{Kết quả} \\
+\midrule
+Độ trễ Gold 5m, không có sự cố & Trung vị 133 giây, lớn nhất 140 giây (mục tiêu dưới 3 phút) \\
+Độ trễ Gold 5m, kể cả lúc sự cố & p95 209 giây, lớn nhất 317 giây (khung 16:40, trong F1) \\
+Nến 1 phút so với Binance & 168 nến mỗi coin, thiếu 1 (18:14), 0 thừa, 0 sai giá trị \\
+Gold 5m so với Binance & 33 khung mỗi coin, 1 khung sai (18:10) do thiếu nến 18:14 \\
+Tính lại từ Bronze & Silver 34.056, Gold 9.890, MongoDB 9.890: 0 dòng lệch; Bronze 0 bản trùng \\
+Thời gian batch Spark & 85 batch, trung bình 50 giây, lớn nhất 104 giây \\
+F1: tắt Ingestion 5 phút & Độ cũ lớn nhất 236 giây; lấy bù đủ 30 nến \\
+F2: khởi động lại Kafka & Độ cũ lớn nhất 145 giây, các thành phần tự kết nối lại \\
+F3: kill job Spark 60 giây & Độ cũ lớn nhất 248 giây, chạy lại từ checkpoint \\
+F4: dừng toàn bộ 60 giây & Độ cũ lớn nhất 314 giây, tự phục hồi, nhưng mất nến 18:14 \\
+Cảnh báo & 26 ở Kafka, 26 webhook nhận được; độ trễ trung vị 3,9 giây, p95 5,3 giây \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Độ trễ chủ yếu đến từ chu kỳ micro-batch 2 phút: nến đóng phải chờ đến lần kích hoạt kế tiếp, cộng thời gian xử lý batch khoảng 50 giây. Số đo tính đến lúc Spark tính xong Gold, chưa gồm vài giây ghi vào MongoDB.
+
+Lần chạy tìm ra bốn lỗi mà các phép thử từng phần không thấy:
+\begin{enumerate}
+    \item \textbf{Ngắt dưới 2 phút thì mất nến.} Ingestion bỏ qua việc lấy bù nếu khoảng ngắt dưới 120 giây, vì cho rằng WebSocket sẽ gửi đủ. Ở F4, khoảng ngắt là 101 giây, nhưng WebSocket không gửi lại nến đã đóng, nên nến 18:14 của cả 5 coin bị mất (bài học~1).
+    \item \textbf{Thiếu một nến làm Gold sai mà không có cảnh báo.} Khung 18:10 có \texttt{close}, \texttt{volume} và \texttt{trade\_count} sai ở cả 5 coin. Phép tính lại từ Bronze không phát hiện được vì nó dùng chính Bronze làm chuẩn; chỉ khi so với Binance mới thấy. Vì vậy độ đúng phải được kiểm ở cả hai phía: so với Bronze để kiểm logic xử lý, và so với nguồn gốc để kiểm tính đầy đủ.
+    \item \textbf{Cảnh báo bị đếm hai lần.} \texttt{trigger\_count} bằng 52 cho 26 cảnh báo, và \texttt{alert\_events} có 52 bản ghi (26 từ Spark, 26 từ alert-api) (bài học~6).
+    \item \textbf{Trang History của Dashboard bị lỗi} khi có cảnh báo, do phiên bản pyarrow yêu cầu NumPy 2.0.
+\end{enumerate}
 
 \begin{figure}[H]
 \centering
@@ -156,7 +199,11 @@ Các bảng thật hiện có file rất nhỏ: Bronze 445 file (trung bình 64 
 \end{figure}
 
 \section{Kiểm thử sau khi sửa lỗi}
-\goiy{Bảng ngắn hai dòng.}
+Hai lỗi đầu tiên ở mục trước được sửa rồi thử lại bằng cách chạy song song bản cũ và bản mới trên cùng điều kiện (bảng~\ref{tab:sau-sua}); lỗi Dashboard được sửa bằng cách ghim \texttt{pyarrow==14.0.2}, sau đó trang History mở được.
+
+\paragraph{Mất nến khi mất kết nối.} Ingestion được sửa để lấy bù mọi khoảng ngắt khi khởi động, lấy bù qua REST mỗi khi WebSocket nối lại, và ghi file marker theo thời điểm nhận nến cuối cùng (chi tiết ở mục~3.1). Bản cũ và bản mới chạy song song với dữ liệu Binance thật, 5 coin, 21 nến 1 phút từ 14:00 đến 14:20 UTC, qua ba sự cố: (A) dừng rồi bật lại sau 64 giây, vắt qua một phút; (B) mất mạng 4 phút trong khi Kafka vẫn nối được; (C) mất mạng 3 phút rồi kill tiến trình khi còn mất mạng. Bản cũ mất lần lượt 1, 5 và 3 nến mỗi coin; bản mới không mất nến nào, cả 9 nến đều được REST lấy bù. Giá và khối lượng của mọi nến nhận được khớp Binance, không nến REST nào bị đánh dấu đã đóng trước khi kết thúc. Hạn chế còn lại: nếu REST lỗi đúng lúc WebSocket vừa nối lại thì khoảng đó không được thử lấy bù lần nữa.
+
+\paragraph{Cảnh báo bị đếm hai lần.} Sau khi sửa, chỉ Spark ghi \texttt{alert\_events} và tăng \texttt{trigger\_count}; alert-api chỉ gửi thông báo. Thử với MongoDB, Kafka, alert-consumer, alert-api và dịch vụ gửi thông báo thật trong container tạm; phần ghi của Spark được mô phỏng vì code Spark không đổi. Với 5 cảnh báo, bản cũ có 10 bản ghi và \texttt{trigger\_count} bằng 10, bản mới có 5 và 5; webhook nhận đủ 5 ở cả hai bản. Các bản ghi trùng cũ trong MongoDB chưa được xóa.
 
 \begin{table}[H]
 \centering
@@ -182,3 +229,13 @@ Trước khi ghép toàn hệ thống, tầng Ingestion và Kafka được kiể
     \item \textbf{Kiểm thử vận hành trên Docker với dữ liệu sống:} Chạy trực tiếp ba container \texttt{crypto-kafka} (\texttt{healthy}), \texttt{crypto-kafka-init} (\texttt{Exited 0}) và \texttt{crypto-ingestion-service}. Trong khoảng 4 phút vận hành liên tục, hệ thống nạp 25 nến khởi tạo từ REST backfill và hơn 236.000 bản tin WebSocket vào ba topic (653 bản tin \texttt{raw-ohlcv}, 44.428 \texttt{raw-crypto-ticks} và 191.714 \texttt{raw-orderbook}). Kiểm tra ngẫu nhiên 500 mẫu trên mỗi topic cho kết quả 0 lỗi phân giải JSON, 0 bản ghi sai giá hoặc khối lượng, 100\% tên trường khớp với \texttt{spark/schemas/bronze\_schema.py}.
     \item \textbf{Kiểm thử tự động bằng \texttt{pytest}:} Bộ kiểm thử đơn vị tại \texttt{tests/test\_ingestion.py} bao phủ các hàm phân tích kline/trade/bookTicker/REST, quy tắc kiểm tra trong \texttt{validation.py}, xử lý nến REST chưa đóng, thử lại khi gặp \texttt{BufferError}, đặt lại độ trễ reconnect WebSocket, định tuyến topic/key và cơ chế lấy bù khi mất kết nối (56 test sau khi bổ sung kịch bản mất nến, chạy bằng lệnh \texttt{pytest tests/test\_ingestion.py}).
 \end{itemize}
+
+\paragraph{Kiểm thử tầng Spark.}
+Các test Spark cần PySpark nên được chạy trong container Spark; nếu máy không có PySpark, \texttt{pytest} tự bỏ qua các file này. Hiện có ba file:
+\begin{itemize}
+    \item \texttt{tests/test\_spark\_udfs.py} (24 test): các UDF phân loại nến, độ mạnh tín hiệu, định dạng tín hiệu, điểm hỗ trợ và kháng cự, phân bố khối lượng theo giá.
+    \item \texttt{tests/test\_batch\_analytics.py} (7 test): nạp dữ liệu lịch sử (đổi đơn vị thời gian mili-giây và micro-giây, loại bản trùng và dòng lỗi) và ba bảng phân tích (thống kê theo ngày, tương quan lợi nhuận theo giờ, tỉ lệ khối lượng theo giờ cộng lại bằng 100\%), so với giá trị tính tay.
+    \item \texttt{tests/test\_spark\_jobs.py} (2 test): chạy các UDF phân loại nến và định dạng tín hiệu bên trong Spark. File này trước có thêm 14 test cho các job \texttt{silver\_clean.py} và \texttt{gold\_aggregate.py} của nhóm trước; hai job đó đã được thay bằng \texttt{unified\_streaming.py} nên các test này được gỡ cùng.
+\end{itemize}
+
+Job streaming \texttt{unified\_streaming.py} chưa có unit test riêng. Độ đúng của nó được kiểm bằng script tính lại độc lập từ Bronze (\texttt{tests/fault\_tolerance/verify.py}) trong mọi lần thử ở các mục 4.1 đến 4.5, thay vì bằng test tự động. Viết lại \texttt{test\_spark\_jobs.py} cho các hàm của job mới (lọc nến đã đóng, loại trùng, tổng hợp Gold, chỉ báo khi chưa đủ nến) là việc nên làm tiếp theo.
