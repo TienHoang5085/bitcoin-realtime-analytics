@@ -1,0 +1,55 @@
+% Chương 5. Mỗi người viết bài học của mình. Mỗi bài học tối đa 1 trang.
+% Dùng \baihoc{Tiêu đề}{Vấn đề}{Đã thử}{Giải pháp}{Kết quả}{Điểm rút ra}.
+% Mỗi bài học phải có một con số ở mục "Kết quả".
+\chapter{BÀI HỌC KINH NGHIỆM}
+
+Chương này tóm tắt bảy bài học rút ra trong quá trình làm. Mỗi bài học gồm vấn đề gặp phải, cách đã thử, giải pháp, kết quả đo được sau khi sửa và điểm rút ra. Số liệu chi tiết ở chương~4.
+
+\baihoc{Bài học 1: Không để mất nến khi mất kết nối}
+{Trong lần chạy trọn hệ thống 2 giờ 50 phút, nến 18:14 của cả 5 coin bị mất dù không thành phần nào báo lỗi; chỉ khi so với API của Binance mới phát hiện. Ở sự cố F4, Ingestion dừng 101 giây, và WebSocket của Binance không gửi lại các nến đã đóng trong khoảng đó. Một nến thiếu còn làm sai khung Gold 5 phút chứa nó (mục~\ref{sec:e2e}).}
+{Lấy bù qua REST chỉ chạy một lần khi container khởi động và bỏ qua khoảng gián đoạn dưới 2 phút, với giả định WebSocket sẽ gửi đủ. File marker được ghi theo đồng hồ hệ thống mỗi 60 giây, kể cả khi WebSocket đang đứt. Vì vậy có ba trường hợp mất nến: khởi động lại nhanh dưới 2 phút; WebSocket đứt rồi tự nối lại mà container không khởi động lại; và mất mạng lâu rồi mới khởi động lại, khi marker đã tiến lên nên khoảng trống trông như rất ngắn.}
+{Lấy bù theo thời điểm nhận nến gần nhất: (1) lấy bù mọi khoảng gián đoạn khi khởi động, không có ngưỡng tối thiểu; (2) mỗi lần WebSocket kết nối lại thì gọi REST lấy lại các nến từ một phút trước nến nhận gần nhất; (3) file marker lưu thời điểm nhận nến gần nhất. Vì REST giờ được gọi cả ở phút đang chạy, hàm phân tích REST đặt \texttt{is\_closed = (close\_time < now)} để nến chưa đóng không bị đưa vào Silver.}
+{Chạy song song hai phiên bản trên dữ liệu Binance thật qua 3 sự cố ở tầng Ingestion (21 nến mỗi coin): số nến mất giảm từ 9 xuống 0 mỗi coin, không nến REST nào bị đánh dấu đã đóng sai (bảng~\ref{tab:sau-sua}).}
+{WebSocket không gửi lại dữ liệu đã lỡ, và tiến trình còn chạy không có nghĩa là dữ liệu còn đến. Lấy bù phải bám theo mốc dữ liệu cuối cùng nhận được, và phải kiểm chứng bằng cách so với nguồn gốc chứ không chỉ dựa vào log không báo lỗi.}
+
+\baihoc{Bài học 2: Không ghi trùng khi Spark chạy lại batch}
+{Khi rà soát dữ liệu thật, nhóm phát hiện Silver không lọc nến chưa đóng và không loại trùng: 53.437 trên 235.970 nến bị lặp, một nến lặp tới 62 dòng. Silver còn ghi lại cả các dòng lịch sử chỉ dùng làm ngữ cảnh tính chỉ báo, nên một message xuất hiện tới 6 lần. Bronze thì ghi trùng khi batch chạy lại: sau khi dừng Spark giữa batch 49, 8.201 message bị ghi lần hai. MongoDB tạo document mới thay vì cập nhật, nên có 3.268 khóa trùng.}
+{Cách đầu tiên là dựa hoàn toàn vào checkpoint của Spark. Nhưng checkpoint chỉ bảo đảm mỗi batch được xử lý ít nhất một lần: khi dừng giữa chừng, Spark chạy lại đúng batch dở, và nếu bước ghi không chịu được chạy lại thì dữ liệu bị nhân đôi.}
+{Mỗi tầng tự chịu được việc chạy lại. Bronze ghi kèm mã truy vấn và số batch (\texttt{txnAppId}, \texttt{txnVersion}) nên Delta bỏ qua lần ghi đã commit. Silver chỉ lấy nến đã đóng, giữ một bản mới nhất cho mỗi nến, bỏ phần lịch sử trước khi ghi và ghi bằng \texttt{MERGE}. Gold và MongoDB ghi bằng \texttt{MERGE} và upsert theo khóa nến.}
+{Dừng Spark ngay sau khi Bronze của batch 9 được ghi rồi bật lại, Spark chạy lại batch 9 mà không ghi thêm dòng Bronze nào. Ở lần thử khác, Bronze có 206 dòng mới và 0 cặp partition/offset trùng. Sau các sự cố ở mục 4.2 (kill driver, tắt MongoDB, tắt MinIO), Bronze, Silver, Gold và MongoDB vẫn 0 dòng trùng, 0 dòng lệch. Còn một giới hạn: cảnh báo ghi vào Kafka và MongoDB vẫn có thể lặp nếu Spark dừng đúng lúc đang gửi cảnh báo.}
+{Checkpoint chỉ bảo đảm ít nhất một lần. Mọi bước ghi phải tự chịu được chạy lại, và phải thử bằng cách dừng thật giữa batch chứ không chỉ đọc code.}
+
+\baihoc{Bài học 3: Chỉ báo phải tính trên đúng khung thời gian}
+{Khi kiểm tra Gold, nhóm phát hiện chỉ báo của các khung 5 phút đến 1 ngày thực chất là chỉ báo của nến 1 phút: \texttt{ma7} của khung 1 giờ là trung bình 7 phút chứ không phải 7 giờ. Chỉ báo còn có giá trị khi chưa đủ số nến (RSI bằng 100 ở nến đầu tiên). Gold tính trên một phần dữ liệu rồi ghi đè nên có 224 nến vô lý, giá mở hoặc giá đóng nằm ngoài khoảng thấp--cao.}
+{Lấy chỉ báo của nến 1 phút cuối khung để gắn cho nến của khung đó. Cách này vẫn cho ra giá trị trông hợp lý nên lỗi không lộ ra khi nhìn bảng.}
+{Gold tính chỉ báo trên chính các nến của khung, mỗi batch đọc thêm 100 khung đứng trước làm ngữ cảnh. Chỉ báo chưa đủ số nến tối thiểu thì để trống (bảng~\ref{tab:chi-bao}). Gold được tính lại từ toàn bộ nến Silver của các khung bị ảnh hưởng thay vì chỉ phần mới. Dashboard hiện ``---'' khi chỉ báo trống, thay vì báo lỗi.}
+{Chạy 5 batch trên 63.446 dòng Bronze của BTCUSDT: 13.603 / 13.603 khung Gold, giá, khối lượng, VWAP và các chỉ báo đều 0 dòng lệch so với tính một lần trên cả chuỗi. Khung 1 giờ lúc 17:00 ngày 11/11 có \texttt{ma7} bằng 74.003,58, đúng bằng trung bình 7 giờ, cách cũ cho 74.529,05.}
+{Phải thống nhất định nghĩa của mỗi chỉ báo (tính trên nến nào, cần bao nhiêu nến) trước khi code, và chỉ báo trống ở khung lớn khi dữ liệu mới có vài ngày là đúng, không phải lỗi. Chia batch có thể làm sai chỉ báo nên cần so với phép tính một lần.}
+
+\baihoc{Bài học 4: Thời gian batch tăng dần đến hết bộ nhớ}
+{Khi đưa vào các batch giống dữ liệu thời gian thực (5 coin, 300 message mỗi batch), thời gian batch tăng từ khoảng 25 giây lên 253 giây, vượt xa chu kỳ 2 phút. Đến batch thứ 5 với driver 1 GB, hoặc ở phút thứ 20 với driver 512 MB, driver hết bộ nhớ. Vài batch đầu hoàn toàn bình thường nên lỗi không lộ ra khi chạy thử ngắn.}
+{Tăng bộ nhớ driver. Cách này không xử lý nguyên nhân vì heap vẫn tăng khoảng 20 MB mỗi phút.}
+{Đếm số job Spark và đọc log GC cho thấy ba nguyên nhân độc lập: Silver và Gold bị tính lại 3--4 lần mỗi batch do \texttt{cache()} chỉ được nạp một phần (ghi MongoDB chạy 63 job, đúng bằng việc dựng lại Gold); heap driver tăng đều; giao diện Spark giữ lịch sử 1.000 job, 1.000 stage và 1.000 truy vấn. Cách sửa: tính một lần rồi giữ kết quả bằng \texttt{localCheckpoint}, gọi \texttt{gc.collect()} cuối mỗi batch, giảm lịch sử còn 100 job, 100 stage, 50 truy vấn.}
+{Đo 22 batch trên cụm đúng cấu hình \texttt{docker-compose.yml}: thời gian batch ổn định 25--33 giây (trước: tăng đến 253 giây); heap driver sau GC 134--210 MB (trước: tăng đến 488 / 494 MB); thời gian GC mỗi 2 phút còn 1--2 giây (trước: đến 113 giây). Sau lần chạy, Silver, Gold và MongoDB vẫn khớp 100\% với số tính lại từ Bronze.}
+{Phải đo thời gian batch và bộ nhớ trong nhiều giờ, không chỉ vài batch đầu. Muốn tìm nguyên nhân phải đo (đếm job, log GC, so hai bản chụp heap cách nhau 10 phút) thay vì đoán và tăng tài nguyên.}
+
+\baihoc{Bài học 5: Lỗi bị nuốt khiến mất dữ liệu}
+{Khi rà soát code, nhóm phát hiện batch lỗi bị bắt rồi bỏ qua, còn checkpoint vẫn tiến lên. Khi MongoDB tắt, Delta có dữ liệu của batch đó nhưng MongoDB thiếu, và batch không bao giờ được xử lý lại. Lỗi khi đọc lịch sử và lỗi khi ghi MongoDB cũng bị nuốt, phát hiện khi đọc code chứ không phải khi chạy.}
+{Ghi log cảnh báo rồi chạy tiếp, để một batch lỗi không làm dừng cả pipeline. Cách này che mất lỗi: không ai thấy dữ liệu đang thiếu.}
+{Cho lỗi nổi lên để truy vấn dừng, sau 30 giây tự khởi động lại và Spark chạy lại đúng batch đó từ checkpoint, tối đa 10 lần liên tiếp trước khi dừng hẳn. Cách này an toàn nhờ mọi bước ghi chịu được chạy lại (bài học 2). Lỗi đọc lịch sử và ghi MongoDB không còn bị nuốt.}
+{Thử 3 sự cố thật: tắt MongoDB khi đang có batch (batch báo lỗi sau khoảng 70 giây và chạy lại khi MongoDB bật), tắt MinIO khoảng 15 phút (pipeline chờ rồi chạy tiếp khoảng 1 phút sau khi MinIO bật), kill Spark sau khi ghi Bronze (batch chạy lại từ đầu). Kết quả: Bronze 2.880 / 2.880, Silver 960 / 960, Gold 278 / 278, MongoDB 278 document, 0 dòng lệch.}
+{Lỗi phải hiện ra, không được ghi log rồi đi tiếp. Phải thử bằng sự cố thật vì khi MinIO tắt pipeline không báo lỗi mà đứng chờ, nên muốn phát hiện sớm cần theo dõi thời gian batch.}
+
+\baihoc{Bài học 6: Một sự kiện được ghi ở hai nơi}
+{Khi chạy trọn hệ thống 2 giờ 50 phút (mục~4.5), webhook nhận đúng 26 cảnh báo nhưng \texttt{trigger\_count} của luật bằng 52 và \texttt{alert\_events} có 52 bản ghi: 26 do Spark ghi khi phát hiện cảnh báo, 26 do alert-api ghi khi gửi thông báo. Lịch sử cảnh báo trên Dashboard vì thế hiện mỗi cảnh báo hai lần.}
+{Không có cách tạm nào. Mỗi thành phần khi test riêng đều đúng: Spark ghi một bản ghi cho mỗi cảnh báo, alert-api cũng ghi một bản ghi cho mỗi lần gửi. Lỗi chỉ lộ ra khi hai thành phần chạy cùng nhau và đếm lại ở MongoDB.}
+{Mỗi dữ liệu chỉ có một nơi ghi. Spark là nơi phát hiện cảnh báo nên là nơi duy nhất ghi \texttt{alert\_events} và tăng \texttt{trigger\_count}; endpoint gửi thông báo của alert-api chỉ tra kênh nhận của luật và chuyển sang dịch vụ gửi thông báo, không ghi MongoDB nữa.}
+{Thử lại với MongoDB, Kafka, alert-consumer, alert-api và dịch vụ gửi thông báo thật trong container tạm, 5 cảnh báo: trước khi sửa có 10 bản ghi và \texttt{trigger\_count} bằng 10, sau khi sửa còn 5 và 5; webhook nhận đủ 5 cảnh báo trong cả hai lần (bảng~\ref{tab:sau-sua}). Các bản ghi trùng cũ trong MongoDB chưa được xóa.}
+{Khi nhiều thành phần cùng chạm vào một bảng, phải xác định rõ thành phần nào sở hữu dữ liệu nào ngay từ thiết kế. Đếm lại dữ liệu ở đích sau khi chạy cả chuỗi mới thấy được lỗi này, test từng phần thì không.}
+
+\baihoc{Bài học 7: Spark Master không có recovery mode}
+{Khi thử chịu lỗi trên cụm hai laptop, các sự cố ở worker (kill worker, ngắt Wi-Fi) được xử lý tốt, nhưng việc kill rồi bật lại Spark Master thì không. Master mới khởi động không có trạng thái, ra lệnh kill executor của ứng dụng đang chạy và batch sau đó treo mãi.}
+{Bật lại Master và chờ ứng dụng chạy tiếp. Không được, vì Master chạy ở chế độ Standalone không có recovery mode nên không giữ trạng thái ứng dụng.}
+{Khởi động lại driver. Spark chạy lại batch đang treo từ checkpoint và tiếp tục bình thường. Phục hồi cho Master (ví dụ cụm Master dùng ZooKeeper) chưa được làm; ghi vào hướng phát triển.}
+{Sau khi khởi động lại driver, Bronze vẫn đủ 13.500 / 13.500 message, 0 trùng; Silver, Gold và MongoDB khớp 100\% với số tính lại từ Bronze. Các sự cố ở worker thì không cần can thiệp: kill Worker 2 phát hiện sau khoảng 2 giây, mất mạng laptop 2 phát hiện sau 38 giây (driver) và 76 giây (Master).}
+{Chịu lỗi worker không đồng nghĩa với chịu lỗi cả cụm: Master và laptop 1 (Kafka một broker, MinIO, MongoDB, driver) vẫn là điểm lỗi duy nhất. Phải thử từng thành phần riêng thay vì suy ra từ một thành phần khác.}

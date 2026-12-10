@@ -1,0 +1,46 @@
+% Chương 1. Người viết: Hoàng. Khoảng 3 trang.
+\chapter{ĐỊNH NGHĨA BÀI TOÁN}
+
+\section{Bài toán lựa chọn}
+Thị trường tiền mã hóa giao dịch liên tục 24/7 và giá thay đổi từng giây. Người theo dõi thị trường cần biết giá hiện tại, các chỉ báo kỹ thuật (đường trung bình, RSI, MACD, dải Bollinger) và cần được báo ngay khi giá chạm một ngưỡng do mình đặt, thay vì phải mở biểu đồ liên tục. Bài toán của nhóm là xây dựng một hệ thống thu thập dữ liệu thị trường từ sàn Binance, xử lý gần thời gian thực và phục vụ người dùng qua bảng điều khiển và cảnh báo. Hệ thống theo dõi 5 cặp giao dịch (BTC, ETH, BNB, SOL, XRP so với USDT) và gồm các luồng nghiệp vụ sau:
+
+\begin{itemize}
+    \item \textbf{Thu thập thời gian thực:} nhận nến giá (OHLCV), giao dịch và sổ lệnh từ WebSocket của Binance, đưa vào Kafka.
+    \item \textbf{Lấy bù dữ liệu:} khi mất kết nối hoặc khi khởi động lại, lấy phần còn thiếu qua REST để chuỗi nến liên tục.
+    \item \textbf{Tính chỉ báo theo nhiều khung thời gian:} từ nến 1 phút tổng hợp lên 5 phút, 15 phút, 1 giờ, 4 giờ và 1 ngày, mỗi khung có bộ chỉ báo riêng.
+    \item \textbf{Cảnh báo theo luật người dùng đặt:} so luật (điều kiện, AND/OR, thời gian chờ giữa hai lần báo) với dữ liệu mới và gửi thông báo qua webhook hoặc email.
+    \item \textbf{Phân tích batch trên dữ liệu lịch sử:} thống kê theo ngày, tương quan giữa các coin và khối lượng theo giờ trên một năm dữ liệu.
+    \item \textbf{Trực quan hóa:} bảng điều khiển hiển thị giá, chỉ báo, luật cảnh báo và kết quả phân tích.
+\end{itemize}
+
+\section{Mức độ phù hợp với dữ liệu lớn}
+Bảng~\ref{tab:5v} đối chiếu bài toán với năm đặc trưng của dữ liệu lớn. Các số liệu được ghi nhận từ hệ thống chạy thực tế hoặc ước tính dựa trên kết quả đo.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Đặc trưng dữ liệu lớn của hệ thống (số đo thực tế)}
+\label{tab:5v}
+\begin{tabularx}{\textwidth}{L{2.2cm} X}
+\toprule
+\textbf{Đặc trưng} & \textbf{Biểu hiện trong hệ thống} \\
+\midrule
+Volume   & Luồng WebSocket OHLCV của 5 coin nhận khoảng 216.000 message mỗi ngày, tương ứng với tần suất cập nhật khoảng 2 giây/lần cho mỗi coin. Đây là số lần cập nhật dữ liệu, không phải số nến hoàn chỉnh. Mỗi nến 1 phút có khoảng 30 bản cập nhật, trong đó chỉ bản cuối cùng (\texttt{is\_closed = true}) đánh dấu nến đã hoàn tất. Tầng Bronze lưu cả các bản cập nhật này, với dung lượng khoảng 20 MB mỗi ngày. Toàn bộ luồng WebSocket (nến, giao dịch, sổ lệnh) đạt khoảng 2.200 message/giây (đo ngày 3/12, 14:29--15:18 UTC), tương ứng dung lượng Kafka ước tính khoảng 9 GB mỗi ngày. Dữ liệu lịch sử phục vụ phân tích batch gồm 2.628.000 nến 1 phút. \\
+Velocity & Nến được cập nhật mỗi 1--2 giây. Độ trễ từ lúc nến 5 phút đóng đến khi Gold khung này tính xong có trung vị 133 giây, lớn nhất 140 giây. \\
+Variety  & Ba loại message từ WebSocket (kline, trade, bookTicker) và dữ liệu lịch sử từ REST, khác nhau về cấu trúc và tần suất; kết quả lưu ở hai dạng là bảng Delta trên MinIO và document trong MongoDB. \\
+Veracity & Dữ liệu đầu ra chính xác: chỉ giữ nến đã đóng, mỗi nến đúng một dòng, nến thiếu khi mất kết nối được lấy bù qua REST. Silver đạt 18.816 / 18.816 nến, không trùng, không thiếu; qua 3 sự cố mất kết nối, số nến mất là 0. Cách xử lý ở các chương 3 và 4. \\
+Value    & Chỉ báo trên 6 khung thời gian (1 phút đến 1 ngày), cảnh báo qua webhook hoặc email (26/26 cảnh báo đến nơi, độ trễ p95 5,3 giây), bảng điều khiển và các phân tích lịch sử. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Khối lượng dữ liệu thực tế còn nằm trong phạm vi một máy, nhưng cách thiết kế (Kafka tách nguồn khỏi xử lý, Spark chạy theo micro-batch trên cụm có thể thêm worker, Delta Lake trên MinIO tách lưu trữ khỏi tính toán) không phụ thuộc vào quy mô đó. Nhờ vậy hệ thống dự kiến có thể triển khai trên nhiều máy khi khối lượng dữ liệu tăng.
+
+\section{Phạm vi và giới hạn}
+
+\begin{itemize}
+    \item Theo dõi 5 coin; hệ thống chạy trên Docker Compose ở một máy (khi kiểm thử chịu lỗi có thêm một worker Spark ở máy thứ hai).
+    \item Spark chỉ xử lý luồng nến (topic \texttt{raw-ohlcv}). Luồng giao dịch và sổ lệnh đã được thu thập vào Kafka nhưng chưa được xử lý.
+    \item Kafka chỉ có một broker và Spark Master không có chế độ khôi phục, nên máy chạy các thành phần này vẫn là điểm lỗi duy nhất.
+    \item RSI và MACD tính bằng trung bình đơn giản (SMA), không phải trung bình mũ (EMA), nên giá trị khác các nền tảng như TradingView.
+\end{itemize}

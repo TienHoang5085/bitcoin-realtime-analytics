@@ -1,0 +1,203 @@
+% Chương 2. Người viết: Hoàng (mục 2.1), mỗi người mô tả thiết kế phần mình. Khoảng 6 trang.
+\chapter{KIẾN TRÚC VÀ THIẾT KẾ}
+
+\section{Kiến trúc tổng thể}
+Hệ thống gồm ba luồng chạy trên cùng một bộ dịch vụ Docker Compose (hình~\ref{fig:kien-truc}):
+
+\begin{itemize}
+    \item \textbf{Luồng thời gian thực:} Binance (WebSocket và REST API phục vụ lấy bù dữ liệu) $\rightarrow$ Ingestion Service $\rightarrow$ Kafka (ba topic dữ liệu thô; Spark hiện chỉ đọc \texttt{raw-ohlcv}) $\rightarrow$ Spark Structured Streaming (Bronze, Silver, Gold) $\rightarrow$ Delta Lake trên MinIO và MongoDB $\rightarrow$ Dashboard.
+
+    \item \textbf{Luồng cảnh báo:} Người dùng tạo và quản lý quy tắc cảnh báo thông qua \texttt{alert-api}; các quy tắc được lưu trong MongoDB. Spark đọc quy tắc và đánh giá điều kiện cảnh báo trên dữ liệu Gold sau mỗi batch, sau đó ghi sự kiện vào Kafka topic \texttt{alert-events}. Alert Consumer tiếp nhận sự kiện từ Kafka và gửi đến \texttt{alert-api} thông qua HTTP POST. Alert API tiếp nhận yêu cầu và điều phối việc gửi thông báo thông qua Notification Service đến người dùng qua email hoặc webhook.
+
+    \item \textbf{Luồng phân tích lịch sử:} Dữ liệu nến 1 phút từ \texttt{data.binance.vision} $\rightarrow$ Spark batch jobs $\rightarrow$ Delta Lake và các collection phân tích trong MongoDB (ví dụ \texttt{analytics\_*}) $\rightarrow$ trang Analytics của Dashboard.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{system_architecture.png}
+\caption{Kiến trúc tổng thể của hệ thống}
+\label{fig:kien-truc}
+\end{figure}
+
+Kafka đóng vai trò trung gian giữa tầng thu thập và tầng xử lý dữ liệu. Nhờ đó, Ingestion Service vẫn có thể tiếp tục ghi dữ liệu vào Kafka khi Spark tạm dừng, trong khi Spark có thể tiếp tục xử lý từ vị trí đã lưu trong checkpoint, với điều kiện dữ liệu vẫn còn trong thời hạn lưu trữ của Kafka. Delta Lake trên MinIO lưu trữ dữ liệu dưới dạng các bảng Bronze, Silver và Gold, đồng thời hỗ trợ Spark truy vấn và đọc lại dữ liệu lịch sử khi cần. MongoDB lưu các dữ liệu phục vụ truy vấn nhanh của Dashboard và quản lý quy tắc, trạng thái cảnh báo.
+
+Luồng giao dịch (\texttt{raw-crypto-ticks}) và sổ lệnh (\texttt{raw-orderbook}) đã được Ingestion Service đưa vào Kafka nhưng chưa có thành phần xử lý tiếp theo. Vì vậy, hai topic này chỉ được ghi chú trong thành phần Kafka trên sơ đồ kiến trúc.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Công nghệ sử dụng}
+\label{tab:cong-nghe}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{3.4cm} X}
+\toprule
+\textbf{Tầng} & \textbf{Công nghệ} & \textbf{Vai trò} \\
+\midrule
+Thu thập     & Python, WebSocket, REST & Nhận nến thời gian thực, lấy bù khi mất kết nối \\
+Hàng đợi     & Kafka 3.7 (KRaft, 1 broker) & Tách nguồn dữ liệu khỏi tầng xử lý \\
+Xử lý        & Spark 3.5.2 Structured Streaming & Bronze, Silver, Gold, đánh giá luật cảnh báo \\
+Lưu trữ      & Delta Lake 3.2.0 trên MinIO; MongoDB & Lưu trữ lâu dài; phục vụ Dashboard \\
+Phục vụ      & Streamlit, FastAPI & Dashboard, API luật cảnh báo, gửi thông báo \\
+Triển khai   & Docker Compose & Chạy toàn bộ hệ thống \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Tầng thu thập dữ liệu và Kafka}
+Tầng thu thập dữ liệu (\texttt{ingestion/}) đóng vai trò cầu nối giữa sàn giao dịch Binance~\cite{binance} và hệ thống xử lý phía sau, sử dụng Apache Kafka~\cite{kafka} làm hàng đợi trung gian để tách biệt nguồn phát dữ liệu thời gian thực khỏi tầng xử lý Spark và tầng cảnh báo (hình~\ref{fig:ingestion-flow}). Toàn bộ hệ thống theo dõi 5 cặp tiền mã hóa: \texttt{BTCUSDT}, \texttt{ETHUSDT}, \texttt{BNBUSDT}, \texttt{SOLUSDT} và \texttt{XRPUSDT}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=7mm,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=10mm, minimum width=25mm, font=\small},
+    arr/.style={-{Latex[length=2mm]}, thick}
+]
+\node[box] (ws) {Binance WebSocket\\3 stream $\times$ 5 coin};
+\node[box, below=7mm of ws] (rest) {Binance REST API\\\texttt{/api/v3/klines}};
+\node[box, right=10mm of ws] (ing) {Ingestion Service\\Chuẩn hóa \&\\kiểm tra hợp lệ};
+\node[box, right=10mm of ing] (kafka) {Kafka (KRaft)\\5 topic, 5 partition};
+\node[box, right=10mm of kafka] (spark) {Spark Streaming\\\texttt{raw-ohlcv}};
+\node[box, below=7mm of spark] (alert) {Alert Consumer\\\texttt{alert-events}};
+\draw[arr] (ws) -- (ing);
+\draw[arr] (rest) -| (ing);
+\draw[arr] (ing) -- (kafka);
+\draw[arr] (kafka) -- (spark);
+\draw[arr] (kafka) |- (alert);
+\end{tikzpicture}
+\caption{Luồng dữ liệu ở tầng thu thập và hàng đợi Kafka}
+\label{fig:ingestion-flow}
+\end{figure}
+
+\paragraph{Hai nguồn thu thập từ Binance.} Dữ liệu thị trường được lấy song song qua hai giao thức:
+\begin{itemize}
+    \item \textbf{WebSocket thời gian thực:} Mở một kết nối tổng hợp đăng ký 15 luồng (3 loại $\times$ 5 cặp coin) gồm \texttt{@kline\_1m} (cập nhật nến 1 phút khoảng 2 giây một lần và chốt cuối phút), \texttt{@trade} (từng lệnh khớp thực tế) và \texttt{@bookTicker} (giá cùng khối lượng bid/ask tốt nhất ở đầu sổ lệnh).
+    \item \textbf{REST API lấy bù:} Gọi điểm cuối \texttt{GET /api/v3/klines} để kéo lại nến 1 phút bị thiếu khi khởi động dịch vụ, khi kết nối WebSocket bị gián đoạn và trong tác vụ đối soát định kỳ hằng ngày. Dữ liệu từ REST được chuẩn hóa về cùng cấu trúc 18 trường với luồng WebSocket (chỉ khác trường \texttt{source} mang giá trị \texttt{"rest"} thay vì \texttt{"websocket"}).
+\end{itemize}
+
+\paragraph{Thiết kế topic, partition và khóa message trên Kafka.} Kafka (Apache Kafka 3.7, image Confluent Platform 7.7.1) chạy ở chế độ KRaft, không cần ZooKeeper, với 5 topic được tạo sẵn qua dịch vụ \texttt{kafka-init} (bảng~\ref{tab:kafka-topics}). Mỗi bản tin có khóa (\texttt{key}) là mã cặp coin (ví dụ \texttt{BTCUSDT}) và giá trị (\texttt{value}) là chuỗi JSON, cả hai mã hóa UTF-8. Dùng \texttt{symbol} làm khóa bảo đảm mọi bản tin của một coin đi vào cùng một partition nên giữ đúng thứ tự thời gian. Số partition được đặt bằng 5 theo số coin để Spark có thể đọc song song; phân bố thực tế giữa các partition được phân tích ở mục~\ref{sec:kafka}.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các topic Kafka trong hệ thống (mỗi topic có 5 partition, replication factor bằng 1)}
+\label{tab:kafka-topics}
+\begin{tabularx}{\textwidth}{L{3.4cm} L{2.7cm} L{2.7cm} X}
+\toprule
+\textbf{Tên topic} & \textbf{Nguồn ghi} & \textbf{Nguồn đọc} & \textbf{Nội dung và vai trò} \\
+\midrule
+\texttt{raw-ohlcv} & Ingestion (WebSocket + REST) & Spark Streaming & Nến 1 phút chuẩn hóa 18 trường; đầu vào chính của pipeline Medallion \\
+\texttt{raw-crypto-ticks} & Ingestion (WebSocket) & Chưa có consumer & Dữ liệu từng giao dịch khớp lệnh theo thời gian thực \\
+\texttt{raw-orderbook} & Ingestion (WebSocket) & Chưa có consumer & Ảnh chụp giá và khối lượng best bid/ask ở đầu sổ lệnh \\
+\texttt{processed-\allowbreak signals} & Chưa dùng & Chưa dùng & Dự phòng cho tín hiệu giao dịch tổng hợp khi mở rộng \\
+\texttt{alert-events} & Spark Streaming & Alert Consumer & Sự kiện cảnh báo khi nến Gold thỏa mãn luật \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Hai topic \texttt{raw-crypto-ticks} và \texttt{raw-orderbook} vẫn được ghi đầy đủ để phục vụ phân tích vi cấu trúc thị trường khi mở rộng.
+
+\section{Tầng xử lý và Lakehouse}
+Tầng xử lý theo kiến trúc Medallion~\cite{medallion}: dữ liệu đi qua ba tầng Bronze, Silver và Gold, mỗi tầng sạch hơn và gần nhu cầu sử dụng hơn tầng trước. Cả ba tầng lưu dưới dạng bảng Delta Lake~\cite{delta} trên MinIO; Gold còn được ghi sang MongoDB để Dashboard đọc nhanh.
+
+\paragraph{Nến OHLCV.} Một nến tóm tắt các giao dịch của một coin trong một khoảng thời gian cố định bằng năm giá trị: giá mở (\textit{Open}, giá khớp đầu tiên), giá cao nhất (\textit{High}), giá thấp nhất (\textit{Low}), giá đóng (\textit{Close}, giá khớp cuối cùng) và khối lượng (\textit{Volume}, tổng lượng coin được giao dịch); hệ thống lưu thêm số giao dịch. Nến 1 phút có sẵn từ nguồn: Binance tự gom giao dịch thành nến, trong lúc phút chưa kết thúc thì gửi bản cập nhật khoảng 2 giây một lần (\texttt{is\_closed = false}), hết phút thì gửi bản chốt (\texttt{is\_closed = true}). Như vậy nến đã có \emph{trước} khi vào ba tầng, và mỗi tầng giữ nó ở một dạng khác nhau:
+\begin{itemize}
+    \item \textbf{Bronze} lưu mọi bản cập nhật, nên một nến 1 phút ứng với khoảng 30 dòng (5 coin gửi khoảng 216 nghìn message mỗi ngày).
+    \item \textbf{Silver} chỉ giữ bản chốt, mỗi nến 1 phút đúng một dòng (5 coin có 7.200 nến mỗi ngày).
+    \item \textbf{Gold} không nhận nến từ Binance mà tự dựng nến khung lớn từ nến 1 phút của Silver: giá mở của nến đầu, giá đóng của nến cuối, \texttt{high} lớn nhất, \texttt{low} nhỏ nhất, khối lượng cộng dồn. Ví dụ một nến 1 giờ gộp 60 nến 1 phút.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=7mm,
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=10mm, minimum width=22mm, font=\small},
+    arr/.style={-{Latex[length=2mm]}, thick}
+]
+\node[box] (kafka) {Kafka\\\texttt{raw-ohlcv}};
+\node[box, right=of kafka] (bronze) {Bronze\\message thô};
+\node[box, right=of bronze] (silver) {Silver\\nến 1 phút};
+\node[box, right=of silver] (gold) {Gold\\5m đến 1d};
+\node[box, below=8mm of gold] (mongo) {MongoDB\\\texttt{gold\_ohlcv}};
+\node[box, below=8mm of silver] (alert) {Đánh giá\\luật cảnh báo};
+\node[box, below=8mm of bronze] (events) {Kafka\\\texttt{alert-events}};
+\draw[arr] (kafka) -- (bronze);
+\draw[arr] (bronze) -- (silver);
+\draw[arr] (silver) -- (gold);
+\draw[arr] (gold) -- (mongo);
+\draw[arr] (gold) -- (alert);
+\draw[arr] (alert) -- (events);
+\end{tikzpicture}
+\caption{Luồng xử lý của job Spark: ba tầng chạy tuần tự trong một lần \texttt{foreachBatch}}
+\label{fig:spark-flow}
+\end{figure}
+
+\paragraph{Cơ chế Structured Streaming.} Structured Streaming~\cite{spark} coi luồng message trong Kafka như một bảng liên tục dài thêm và chạy truy vấn lặp lại theo từng micro-batch: đến mỗi mốc trigger (\texttt{processingTime}), Spark lấy các message mới kể từ batch trước và xử lý chúng như một DataFrame thông thường. Trigger chỉ quy định lúc \emph{bắt đầu} batch, không bảo đảm batch xong trong khoảng đó; batch chạy quá giờ thì batch sau bắt đầu ngay khi batch trước xong, không chạy song song. Trước mỗi batch, Spark ghi vào checkpoint dải offset Kafka sẽ đọc, và chỉ đánh dấu batch hoàn tất khi hàm xử lý chạy xong. Nếu Spark dừng giữa chừng, lần khởi động sau chạy lại batch dở với đúng dải offset đó. Vì vậy với \texttt{foreachBatch}, mỗi batch được xử lý \emph{ít nhất một lần} (\textit{at-least-once}); muốn dữ liệu không bị lặp thì từng bước ghi phải idempotent, tức chạy lại vẫn cho cùng kết quả.
+
+\paragraph{Một job cho cả ba tầng.} Spark đọc topic \texttt{raw-ohlcv}, mỗi 2 phút gom một micro-batch (tối đa 50.000 message). Trong hàm \texttt{foreachBatch}, batch lần lượt đi qua Bronze, Silver, Gold rồi đánh giá luật cảnh báo. Gom cả ba tầng vào một job giúp Silver và Gold luôn được tính từ đúng batch vừa ghi vào Bronze, và vị trí đọc Kafka chỉ nằm ở một checkpoint duy nhất (các lựa chọn thiết kế ở bảng~\ref{tab:thiet-ke-spark}).
+
+\paragraph{Bronze} giữ nguyên message nhận từ Kafka (kể cả nến chưa đóng và bản trùng), kèm topic, partition và offset để truy vết về dữ liệu gốc. Mỗi batch ghi một lần, và nếu batch phải chạy lại thì không ghi trùng.
+
+\paragraph{Silver} là nến 1 phút đã đóng, mỗi nến đúng một dòng, kèm chỉ báo kỹ thuật. Chỉ báo cần các nến đứng trước nên mỗi batch đọc thêm 100 nến lịch sử của từng coin để làm ngữ cảnh.
+
+\paragraph{Gold} là nến của từng khung thời gian (5 phút, 15 phút, 1 giờ, 4 giờ, 1 ngày) tổng hợp từ Silver. Chỉ báo của Gold được tính trên chính các nến của khung đó (ví dụ MA7 của khung 1 giờ là trung bình 7 giờ), không dùng lại chỉ báo của nến 1 phút.
+
+\paragraph{Ghi bằng \texttt{MERGE}.} Silver và Gold được ghi vào Delta bằng \texttt{MERGE} theo khóa nến (Silver: coin, khung, thời điểm mở nến; Gold: coin, khung, thời điểm bắt đầu cửa sổ), còn MongoDB dùng upsert theo cùng khóa. Nhờ vậy việc xử lý lại một batch cho cùng kết quả và không tạo dòng trùng, đây là cơ sở cho khả năng chịu lỗi ở mục~\ref{sec:chiu-loi-spark}.
+
+\paragraph{Lựa chọn thiết kế.} Bảng~\ref{tab:thiet-ke-spark} tóm tắt ba lựa chọn chính của tầng xử lý, phương án không chọn và cái giá phải trả.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Lựa chọn thiết kế của tầng xử lý và đánh đổi}
+\label{tab:thiet-ke-spark}
+\begin{tabularx}{\textwidth}{L{2.8cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Lựa chọn} & \textbf{Vì sao không dùng phương án khác} & \textbf{Cái giá phải trả} \\
+\midrule
+Gold dùng \texttt{foreachBatch}, đọc lại Silver rồi \texttt{MERGE}, không dùng \texttt{groupBy(window)} kèm \texttt{withWatermark}
+& Nến có thể đến rất trễ: lấy bù khi khởi động gửi lại tới 48 giờ dữ liệu, đối soát hằng ngày lúc 02:00 UTC còn gửi nến của những ngày trước. Watermark ngắn thì nến trễ bị bỏ; watermark 48 giờ thì Spark phải giữ trạng thái của mọi cửa sổ trong 48 giờ. Ngoài ra chỉ báo cần các nến đứng trước (MA, RSI, MACD), mà hàm cửa sổ theo dòng như \texttt{lag} không dùng được trên DataFrame streaming, chỉ dùng được trong \texttt{foreachBatch}.
+& Mỗi batch phải đọc lại từ Delta toàn bộ nến Silver của các khung bị ảnh hưởng (một nến 1 ngày là 1.440 nến 1 phút mỗi coin), cùng 100 khung Gold đứng trước để tính chỉ báo. \\
+\addlinespace
+Trigger 2 phút
+& Trigger ngắn hơn cho độ trễ thấp hơn, nhưng chi phí cố định của mỗi batch (đọc lịch sử, \texttt{MERGE}, ghi MongoDB, khoảng 150 job Spark) lặp lại nhiều lần hơn và Delta sinh nhiều file nhỏ hơn. Khoảng trigger cũng phải lớn hơn thời gian một batch (25--33 giây).
+& Nến 5 phút đóng xong phải chờ batch kế tiếp: độ trễ đến khi Gold tính xong có trung vị 133 giây. \\
+\addlinespace
+Một job cho ba tầng, không tách thành ba job streaming nối nhau
+& Một checkpoint duy nhất, Silver và Gold tính từ đúng batch vừa ghi vào Bronze, không phải chờ job tầng trước. Cụm chỉ có 2 core, ba job chạy song song sẽ tranh nhau tài nguyên.
+& Một tầng lỗi thì cả batch chạy lại từ Bronze; không chỉnh tài nguyên hay tần suất riêng cho từng tầng được. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Cụm Spark.} Spark chạy ở chế độ Standalone gồm một Master và một Worker (2 core), driver được cấp 512 MB; có thể thêm worker ở máy khác. Ngoài job streaming còn ba job batch chạy theo yêu cầu, mô tả ở mục~\ref{sec:batch}.
+
+\section{Tầng phục vụ và cảnh báo}
+\paragraph{Vai trò của hai tầng lưu trữ.} Các bảng Delta Lake trên kho đối tượng tương thích S3 (dịch vụ \texttt{minio} trong Docker Compose) lưu trữ dữ liệu Bronze, Silver và Gold, phục vụ Spark truy vấn, xử lý và phân tích dữ liệu lịch sử trên nhiều ngày hoặc nhiều tháng. Đối với phân tích batch, Spark đọc dữ liệu nến lịch sử từ Delta Lake, thực hiện các phép tính thống kê và ghi kết quả vào các bảng Delta tương ứng cũng như các collection phân tích trong MongoDB. Đối với luồng thời gian thực, Spark ghi dữ liệu nến Gold sang MongoDB để Dashboard truy vấn trực tiếp, chẳng hạn lấy 300 nến gần nhất của một coin và một khung thời gian. MongoDB còn lưu luật cảnh báo và lịch sử cảnh báo phục vụ giao diện. Bảng~\ref{tab:mongo} liệt kê các collection và thành phần ghi vào từng collection.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các collection trong database \texttt{crypto\_analytics}}
+\label{tab:mongo}
+\begin{tabularx}{\textwidth}{L{4.5cm} L{3.1cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Collection} & \textbf{Thành phần ghi} & \textbf{Nội dung, khóa và index} \\
+\midrule
+\texttt{gold\_ohlcv} & Spark streaming & Nến từ khung 5 phút đến 1 ngày kèm chỉ báo. Upsert theo (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}). Job thử tạo unique index trên khóa này khi khởi động. Nếu khóa cũ bị trùng, job thử tạo index thường và giữ nguyên dữ liệu (mục~3.4). \\
+\texttt{alert\_rules} & alert-api, Spark streaming, \texttt{mongo-seed} & alert-api quản lý luật, Spark cập nhật \texttt{last\_triggered\_at} và \texttt{trigger\_count} khi kích hoạt, \texttt{mongo-seed} nạp luật mẫu khi collection rỗng. Unique index trên \texttt{rule\_id}, index trên (\texttt{user\_id}, \texttt{symbol}, \texttt{timeframe}) và trên \texttt{is\_active}. \\
+\texttt{alert\_events} & Spark streaming & Lịch sử cảnh báo được tạo khi các điều kiện của luật được thỏa mãn. Index trên (\texttt{rule\_id}, \texttt{triggered\_at} giảm dần). \\
+\texttt{analytics\_daily\_stats}\newline \texttt{analytics\_correlation}\newline \texttt{analytics\_hourly\_profile} & Spark batch & Thống kê theo ngày, ma trận tương quan lợi nhuận giữa các coin và tỷ trọng khối lượng giao dịch theo giờ. Mỗi lần chạy ghi đè kết quả trong MongoDB nếu job xuất sang MongoDB (mục~\ref{sec:batch}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Dashboard} là ứng dụng Streamlit (\texttt{dashboard/app.py}) đọc nến, thống kê, luật và lịch sử cảnh báo từ MongoDB. Các truy vấn có bộ đệm 15--300 giây tùy loại dữ liệu (mục~\ref{sec:dashboard}).
+
+\paragraph{Luồng cảnh báo.} Spark đánh giá các luật cảnh báo trên nến Gold vừa tính. Kafka chuyển sự kiện từ Spark đến các dịch vụ gửi thông báo.
+\begin{enumerate}
+    \item Người dùng tạo luật qua alert-api; luật gồm các điều kiện trên giá hoặc chỉ báo, nối bằng AND hoặc OR, kèm thời gian cooldown và kênh nhận (email, webhook).
+    \item Mỗi batch, Spark đọc các luật đang bật từ MongoDB, ghép với nến Gold cùng coin và khung, đánh giá điều kiện, bỏ các luật còn trong cooldown.
+    \item Spark ghi cảnh báo vào topic Kafka \texttt{alert-events}, bảng Delta \texttt{gold/alert\_events} và collection MongoDB \texttt{alert\_events}, rồi cập nhật thời điểm kích hoạt và tăng bộ đếm của luật.
+    \item alert-consumer đọc topic và gọi alert-api; alert-api tra kênh nhận của luật rồi chuyển cho notification-service gửi email hoặc webhook.
+\end{enumerate}
+Trên nhánh \texttt{feat/batch-analytics}, alert-api còn ghi thêm một dòng lịch sử, cập nhật thời điểm kích hoạt và tăng bộ đếm khi xử lý yêu cầu gửi thông báo. Vì vậy, một cảnh báo có thể xuất hiện hai lần trong lịch sử và được đếm hai lần. Sau bản sửa ở mục~3.6, Spark là nơi duy nhất ghi lịch sử và cập nhật hai trường này. alert-api tiếp tục chuyển yêu cầu gửi thông báo. Qua Kafka, Spark có thể tiếp tục xử lý các batch mà không phải chờ máy chủ email hay webhook.

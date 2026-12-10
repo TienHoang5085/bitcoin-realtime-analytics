@@ -154,6 +154,15 @@ def load_gold_data(symbol: str, timeframe: str, limit: int = 300):
         st.error(f"Data Connection Error: {e}")
         return pd.DataFrame()
 
+@st.cache_data(ttl=300)
+def load_analytics(name: str):
+    """One result of the batch job spark/jobs/batch_analytics.py (collection analytics_<name>)."""
+    try:
+        return pd.DataFrame(list(get_db()[f"analytics_{name}"].find({}, {"_id": 0})))
+    except Exception as e:
+        st.error(f"Data Connection Error: {e}")
+        return pd.DataFrame()
+
 @st.cache_data(ttl=30)
 def load_alert_rules():
     try:
@@ -253,7 +262,7 @@ with st.sidebar:
     st.markdown(f"<p style='color: #8b949e; font-size: 14px;'>GMT+7 Vietnam Time</p>", unsafe_allow_html=True)
     st.markdown("---")
     
-    page = st.selectbox("Navigation", ["Dashboard", "Alert Rules", "History", "System"], index=0)
+    page = st.selectbox("Navigation", ["Dashboard", "Analytics", "Alert Rules", "History", "System"], index=0)
     
     st.markdown("---")
     st.markdown("**Market Settings**")
@@ -316,6 +325,50 @@ if page == "Dashboard":
             st.caption(f"Last updated: {latest['window_start'].strftime('%H:%M:%S')}")
     else:
         st.warning("📡 Connecting to data stream... (GMT+7)")
+
+elif page == "Analytics":
+    st.markdown("## 📈 Batch Analytics")
+    daily = load_analytics("daily_stats")
+    if daily.empty:
+        st.info("No batch results yet. Run spark/jobs/batch_analytics.py.")
+    else:
+        daily["day"] = pd.to_datetime(daily["day"])
+        st.caption(f"{daily['day'].min():%Y-%m-%d} → {daily['day'].max():%Y-%m-%d}, "
+                   f"{daily['day'].nunique()} days, recomputed by the Spark batch job")
+
+        st.markdown("#### Daily realized volatility (%)")
+        fig = go.Figure()
+        for sym, part in daily.sort_values("day").groupby("symbol"):
+            fig.add_trace(go.Scatter(x=part["day"], y=part["volatility_pct"], name=sym, mode="lines",
+                                     line=dict(width=2.5 if sym == selected_symbol else 1)))
+        fig.update_layout(template="plotly_dark", height=380, margin=dict(l=10, r=10, t=10, b=10),
+                          paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)')
+        st.plotly_chart(fig, use_container_width=True)
+
+        c_corr, c_hour = st.columns(2)
+        corr = load_analytics("correlation")
+        with c_corr:
+            st.markdown("#### Correlation of hourly returns")
+            if not corr.empty:
+                syms = sorted(set(corr["symbol_a"]) | set(corr["symbol_b"]))
+                matrix = pd.DataFrame(1.0, index=syms, columns=syms)
+                for _, r in corr.iterrows():
+                    matrix.loc[r["symbol_a"], r["symbol_b"]] = matrix.loc[r["symbol_b"], r["symbol_a"]] = r["correlation"]
+                heat = go.Figure(go.Heatmap(z=matrix.values, x=syms, y=syms, zmin=0, zmax=1, colorscale="Blues",
+                                            text=matrix.round(2).values, texttemplate="%{text}"))
+                heat.update_layout(template="plotly_dark", height=380, margin=dict(l=10, r=10, t=10, b=10),
+                                   paper_bgcolor='rgba(0,0,0,0)')
+                st.plotly_chart(heat, use_container_width=True)
+        profile = load_analytics("hourly_profile")
+        with c_hour:
+            st.markdown(f"#### {selected_symbol}: share of daily volume by hour (GMT+7)")
+            part = profile[profile["symbol"] == selected_symbol].sort_values("hour_vn") if not profile.empty else profile
+            if not part.empty:
+                bars = go.Figure(go.Bar(x=part["hour_vn"], y=part["avg_volume_share_pct"], marker_color="#58a6ff"))
+                bars.update_layout(template="plotly_dark", height=380, margin=dict(l=10, r=10, t=10, b=10),
+                                   xaxis_title="Hour", yaxis_title="% of daily volume",
+                                   paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)')
+                st.plotly_chart(bars, use_container_width=True)
 
 elif page == "Alert Rules":
     st.markdown("## 🔔 Alert Rules Management")
