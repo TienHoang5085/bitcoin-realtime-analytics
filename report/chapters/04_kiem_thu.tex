@@ -26,7 +26,7 @@ L6 & MongoDB tạo document mới thay vì cập nhật & 3.268 khóa trùng, t�
 \end{tabularx}
 \end{table}
 
-Sau khi sửa, nhóm chạy lại cả chuỗi (Ingestion, Kafka, cụm Spark, MinIO, MongoDB) với cả 5 coin ở đường dẫn riêng. Kết quả ở bảng~\ref{tab:do-dung}.
+Sau khi sửa các lỗi Spark ở bảng~\ref{tab:loi-cu}, nhóm chạy lại cả chuỗi (Ingestion, Kafka, cụm Spark, MinIO, MongoDB) với cả 5 coin ở đường dẫn riêng. Kết quả ở bảng~\ref{tab:do-dung}. Các phép so ở bảng này lấy chính Bronze làm chuẩn, nên chỉ kiểm được Spark có xử lý đúng hay không; việc có nhận đủ nến từ Binance hay không được kiểm riêng ở lần chạy trọn hệ thống (mục~\ref{sec:e2e}).
 
 \begin{table}[H]
 \centering
@@ -41,7 +41,6 @@ Bronze (33.684 dòng) & Đủ cột truy vết, 0 cặp partition/offset trùng 
 Silver so với nến đã đóng trong Bronze & 18.816 / 18.816, 0 dòng lệch ở giá, khối lượng và 8 chỉ báo \\
 Gold so với số tính lại & 5.480 / 5.480 khung, 0 nến vô lý, 0 dòng lệch \\
 MongoDB so với Delta Gold & 5.480 document cho 5.480 khóa, khớp; index duy nhất \\
-Nến 1 phút so với Binance (chạy 2 giờ 50 phút) & 168 nến mỗi coin, thiếu 1, 0 sai giá trị \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -171,7 +170,7 @@ Trong lúc chạy, bốn sự cố được gây ra theo lịch, cách nhau 30 p
 \midrule
 Độ trễ Gold 5m, không có sự cố & Trung vị 133 giây, lớn nhất 140 giây (mục tiêu dưới 3 phút) \\
 Độ trễ Gold 5m, kể cả lúc sự cố & p95 209 giây, lớn nhất 317 giây (khung 16:40, trong F1) \\
-Nến 1 phút so với Binance & 168 nến mỗi coin, thiếu 1 (18:14), 0 thừa, 0 sai giá trị \\
+Nến 1 phút so với Binance & Lưu được 167 / 168\footnotemark{} nến mỗi coin, thiếu 1 (18:14), 0 thừa, 0 sai giá trị \\
 Gold 5m so với Binance & 33 khung mỗi coin, 1 khung sai (18:10) do thiếu nến 18:14 \\
 Tính lại từ Bronze & Silver 34.056, Gold 9.890, MongoDB 9.890: 0 dòng lệch; Bronze 0 bản trùng \\
 Thời gian batch Spark & 85 batch, trung bình 50 giây, lớn nhất 104 giây \\
@@ -183,6 +182,7 @@ Cảnh báo & 26 ở Kafka, 26 webhook nhận được; độ trễ trung vị 3
 \bottomrule
 \end{tabularx}
 \end{table}
+\footnotetext{Không tính phút đầu và phút cuối.}
 
 Độ trễ chủ yếu đến từ chu kỳ micro-batch 2 phút: nến đóng phải chờ đến lần kích hoạt kế tiếp, cộng thời gian xử lý batch khoảng 50 giây. Số đo tính đến lúc Spark tính xong Gold, chưa gồm vài giây ghi vào MongoDB.
 
@@ -250,8 +250,3 @@ Có hai file, tổng cộng 37 test:
     \item \texttt{tests/test\_alert\_api.py} (13 test): gọi thẳng các endpoint của alert-api bằng \texttt{TestClient} của FastAPI, MongoDB được thay bằng đối tượng giả: kiểm tra sức khỏe, tạo luật (trả 201 và \texttt{rule\_id}, thiếu header người dùng hoặc dữ liệu sai thì trả 422), liệt kê luật, và gửi thông báo cho luật không tồn tại thì trả 404. File tự bỏ qua nếu máy chưa cài \texttt{fastapi}, \texttt{httpx} hoặc \texttt{motor}.
 \end{itemize}
 Chạy lại trên máy cá nhân (Python 3.12, cài đúng phiên bản trong \texttt{requirements.txt}: \texttt{fastapi 0.111.0}, \texttt{pydantic 2.7.0}, \texttt{motor 3.4.0}, \texttt{pymongo 4.6.1}), cả 37 test đều qua. Cần cài đúng \texttt{pymongo 4.6.1}: với bản \texttt{pymongo} mới nhất, \texttt{motor 3.4.0} không import được và 13 test API báo lỗi. Hai giới hạn của bộ test này: hàm so luật được test (\texttt{alert\_engine/evaluator/rule\_engine.py}) không được dịch vụ nào gọi, vì khi chạy thật luật được so bên trong job Spark (mục~3.6), nên các test này không kiểm phần so luật đang chạy thật; và alert-consumer cùng dịch vụ gửi thông báo chưa có test tự động, chỉ được kiểm khi chạy cùng cả hệ thống ở mục~4.5 và 4.6.
-
-\paragraph{Tích hợp liên tục.}
-Workflow \texttt{.github/workflows/ci.yml} chạy khi push lên nhánh \texttt{main} hoặc \texttt{develop} và khi mở pull request vào \texttt{main}. Workflow có ba phần: kiểm tra định dạng code bằng \texttt{flake8}, \texttt{black} và \texttt{isort}; nếu bước này qua thì chạy \texttt{pytest} trên Python 3.11 với một MongoDB chạy kèm; và build các image Docker (alert-engine, ingestion, dashboard, Spark). Bước \texttt{pytest} bỏ qua \texttt{test\_spark\_jobs.py}, \texttt{test\_spark\_udfs.py} và mọi test có chữ \texttt{spark}, nên các test Spark ở trên chỉ chạy được trong container Spark.
-
-Tính đến ngày 10/12/2026, CI đã chạy 19 lần trên GitHub Actions và chưa qua lần nào: 1 lần lỗi ngay khi khởi động workflow, 18 lần còn lại dừng ở \texttt{flake8}, nên phần chạy test và build image đều bị bỏ qua. Ở lần chạy gần nhất, \texttt{flake8} báo 142 lỗi, phần lớn là lỗi trình bày (khoảng trắng, dòng trống, vị trí \texttt{import}), còn lại chủ yếu là \texttt{import} và biến không dùng; trong đó có một lỗi do workflow trỏ tới thư mục \texttt{alert-engine/} không tồn tại (tên đúng là \texttt{alert\_engine/}). Ngoài ra, bước cài thư viện của phần test gọi \texttt{pip install -r requirements.dev.txt}, nhưng file này không có trong repo, nên kể cả khi qua được \texttt{flake8} thì phần test vẫn sẽ dừng ở đó. Do vậy, không có kết quả test nào trong mục này đến từ CI. Để CI chạy được test, cần sửa các lỗi \texttt{flake8}, sửa đường dẫn thư mục và thêm file \texttt{requirements.dev.txt} (hoặc bỏ dòng cài đặt đó).

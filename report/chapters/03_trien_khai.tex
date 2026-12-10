@@ -345,4 +345,4 @@ Toàn bộ hệ thống chạy bằng Docker Compose (\texttt{docker-compose.yml
 
 Thứ tự khởi động dựa vào \texttt{depends\_on} và healthcheck: Spark và \texttt{kafka-init} chờ Kafka sẵn sàng, Ingestion chờ \texttt{kafka-init} tạo xong topic, alert-api và Dashboard chờ MongoDB. Dữ liệu MinIO, MongoDB, file marker của Ingestion và file dead-letter nằm trên named volume nên còn sau khi tắt container; Kafka thì chưa có volume (mục~3.2). Mật khẩu SMTP đặt trong file \texttt{.env}, không đưa vào repo. Lệnh chạy và địa chỉ truy cập các giao diện ở phụ lục~B.
 
-Repo còn có manifest Kubernetes (\texttt{k8s/}, \texttt{helm/}) và hướng dẫn \texttt{RunProject.md}, cùng hai workflow GitHub Actions: CI (\texttt{ci.yml}) chạy lint, \texttt{pytest} và build các image; CD (\texttt{cd.yml}) build và đẩy image. Mọi phép đo trong báo cáo đều chạy trên Docker Compose.
+Repo còn có manifest Kubernetes (\texttt{k8s/}, \texttt{helm/}) và hướng dẫn \texttt{RunProject.md}. Mọi phép đo trong báo cáo đều chạy trên Docker Compose.
