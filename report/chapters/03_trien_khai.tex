@@ -114,7 +114,7 @@ Silver chỉ lấy nến đã đóng (\texttt{is\_closed = true}); với mỗi n
 \subsection{Gold và chỉ báo kỹ thuật}
 Gold gồm 5 khung 5 phút, 15 phút, 1 giờ, 4 giờ và 1 ngày (khung 1 phút nằm ở Silver). Với mỗi khung, giá mở là giá mở của nến đầu, giá đóng là giá đóng của nến cuối, \texttt{high} và \texttt{low} là giá lớn nhất và nhỏ nhất, khối lượng và số giao dịch được cộng lại; ngoài ra có VWAP và \texttt{volume\_ratio}. Một nến Gold có thể nhận dữ liệu từ nhiều batch, nên mỗi batch tính lại toàn bộ nến Silver của những khung bị ảnh hưởng rồi \texttt{MERGE} theo khóa (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}); ghi đè bằng một phần dữ liệu sẽ làm giá và khối lượng sai.
 
-Chỉ báo của Gold tính trên các nến của chính khung đó, ví dụ MA7 của khung 1 giờ là trung bình 7 nến 1 giờ. Mỗi batch đọc thêm 100 khung đứng trước làm ngữ cảnh. Bảng~\ref{tab:chi-bao} liệt kê các chỉ báo và số nến tối thiểu; khi chưa đủ số nến, giá trị để trống thay vì tính trên dữ liệu thiếu (ví dụ RSI không còn bằng 100 ở nến đầu tiên).
+Chỉ báo của Gold tính trên các nến của chính khung đó, ví dụ MA7 của khung 1 giờ là trung bình 7 nến 1 giờ. Mỗi batch đọc thêm 100 khung đứng trước làm ngữ cảnh. Bảng~\ref{tab:chi-bao} liệt kê các chỉ báo và số nến tối thiểu; khi chưa đủ số nến, giá trị để trống thay vì tính trên dữ liệu thiếu (ví dụ RSI không còn bằng 100 ở nến đầu tiên). Ý nghĩa và công thức của từng chỉ báo ở phụ lục~\ref{chap:chi-bao}.
 
 \begin{table}[H]
 \centering
@@ -125,13 +125,14 @@ Chỉ báo của Gold tính trên các nến của chính khung đó, ví dụ M
 \toprule
 \textbf{Chỉ báo} & \textbf{Cách tính} & \textbf{Số nến tối thiểu} \\
 \midrule
-\texttt{ma7}, \texttt{ma25}, \texttt{ma99} & Trung bình giá đóng & 7, 25, 99 \\
+\texttt{ma7}, \texttt{ma25}, \texttt{ma99} & Trung bình giá đóng; \texttt{ma99} chỉ có ở Silver & 7, 25, 99 \\
 \texttt{bb\_upper}, \texttt{bb\_lower} & Bollinger 20 kỳ, $\pm 2$ độ lệch chuẩn & 20 \\
 \texttt{atr\_14} & Trung bình True Range 14 kỳ & 14 \\
 \texttt{rsi\_14} & RSI dùng trung bình đơn giản (SMA) & 15 \\
 \texttt{macd}, \texttt{macd\_signal} & SMA12 $-$ SMA26; đường tín hiệu SMA9 & 26, 34 \\
-\texttt{volume\_ratio} & Khối lượng so với trung bình 20 nến & 20 \\
-\texttt{candle\_pattern}, \texttt{price\_change\_pct} & Phân loại nến; \% thay đổi so với nến trước & Không yêu cầu \\
+\texttt{volume\_ratio} & Khối lượng so với trung bình 20 nến & 20 ở Silver; Gold không yêu cầu \\
+\texttt{candle\_pattern} & Phân loại nến theo thân và bóng nến & Không yêu cầu \\
+\texttt{price\_change\_pct} & \% thay đổi so với nến trước; chỉ có ở Silver & Không yêu cầu \\
 \bottomrule
 \end{tabularx}
 \end{table}
