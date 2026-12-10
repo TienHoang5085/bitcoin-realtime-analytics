@@ -91,33 +91,45 @@ Sơ đồ ba luồng, vẽ lại theo mô tả ở chương 2 của báo cáo:
 
 ### 6. Thu thập dữ liệu
 
-| Tác vụ | Khi nào |
+| Nguồn / Tác vụ thu thập | Thời điểm chạy |
 |---|---|
-| WebSocket: 15 stream (kline_1m, trade, bookTicker × 5 coin) | Liên tục |
-| REST lấy bù từ nến cuối cùng nhận được | Khi khởi động, mỗi khi WebSocket nối lại |
-| REST đối soát các ngày còn thiếu | 02:00 UTC hằng ngày |
+| WebSocket: 15 stream (`kline_1m`, `trade`, `bookTicker` × 5 coin) | Liên tục (ping 20 s) |
+| REST lấy bù (`/api/v3/klines`) từ nến cuối, trần 48 giờ | Khởi động & khi WS nối lại |
+| REST đối soát ngày thiếu & kiểm tra topic (`APScheduler`) | 02:00 UTC/ngày · 1 giờ/lần |
 
-1. **Chuẩn hóa:** 18 trường, thời gian theo UTC, khớp schema Bronze. Dữ liệu REST dùng cùng cấu trúc với WebSocket.
-2. **Kiểm tra hợp lệ:** giá > 0, high ≥ low, open và close nằm trong [low, high]. Bản tin lỗi bị loại ngay tại Ingestion.
-3. **Kết nối lại:** backoff mũ từ 1 đến 60 giây, đặt lại về 1 giây sau mỗi lần nối thành công.
+1. **Chuẩn hóa dữ liệu:**
+   - 18 trường OHLCV (ISO-8601 UTC), khớp 100% schema Bronze.
+   - REST và WebSocket dùng chung cấu trúc JSON (khác nhãn `source`).
+   - REST tính động `is_closed` theo giờ đóng, tránh gắn nhầm nến đang chạy.
+2. **Kiểm tra hợp lệ:**
+   - Dùng chung `validation.py` cho cả 4 hàm phân tích đầu vào.
+   - Kiểm giá > 0, `high ≥ low`, `open/close ∈ [low, high]`, `bid ≤ ask`.
+   - Trade thiếu `E` lấy thay bằng `T`; bản tin lỗi bị loại ngay, không ngắt WS.
+3. **Chịu lỗi & lấy bù:**
+   - Backoff mũ 1–60 giây, đặt lại về 1 giây ngay khi nối thành công.
+   - `HeartbeatWriter` lưu mốc theo nến cuối nhận được thay vì đồng hồ máy.
+   - Bỏ ngưỡng bỏ qua 2 phút; lấy bù REST chạy nền để không nghẽn WS.
+- **Kiểm chứng:** **0 lỗi JSON / 500 mẫu** mỗi topic (100% khớp Bronze) · **56 / 56 unit test đạt** (`pytest tests/test_ingestion.py`) · **9 → 0 nến mất** qua 3 sự cố ngắt kết nối (21 nến/coin).
 
 ### 7. Kafka
 
-| Topic | Ghi → Đọc |
+| Topic (`kafka-init`) | Nguồn ghi → Đọc |
 |---|---|
-| `raw-ohlcv` | Ingestion → Spark |
-| `raw-crypto-ticks` | Ingestion → (chưa dùng) |
-| `raw-orderbook` | Ingestion → (chưa dùng) |
+| `raw-ohlcv` | Ingestion → Spark Streaming |
+| `raw-crypto-ticks` | Ingestion → (chưa có consumer) |
+| `raw-orderbook` | Ingestion → (chưa có consumer) |
+| `processed-signals` | Dự phòng → (chưa có consumer) |
 | `alert-events` | Spark → alert-consumer |
 
 - **Ô số:**
-  - 5 partition mỗi topic.
-  - 7 ngày giữ message.
-  - `acks=all` (producer idempotent, nén snappy).
-- **Key là `symbol`:** thứ tự được giữ trong từng coin.
-- **Giới hạn:**
-  - Chỉ 1 broker, replication factor 1.
-  - Chưa gắn volume, nên `docker compose down` làm mất toàn bộ message.
+  - **5 partition** mỗi topic · Kafka 7.7.1 KRaft (512 MB heap).
+  - **7 ngày** retention 168 giờ · >236.000 tin / 4 phút live.
+  - **`acks=all`** idempotent, nén snappy, retry khi `BufferError`.
+- **Key là `symbol` (UTF-8):** giữ đúng thứ tự thời gian trong từng coin. Thực tế có lệch phân vùng (P2 gộp BTC, BNB, XRP; P1, P4 trống) nhưng lưu lượng 5 coin chưa gây nghẽn.
+- **Giới hạn hiện tại:**
+  - Chỉ 1 broker (KRaft), replication factor = 1: điểm lỗi duy nhất (SPOF) của tầng hàng đợi.
+  - Chưa gắn named volume: `docker compose down` làm mất toàn bộ message (`restart` vẫn giữ).
+  - Hai topic `raw-crypto-ticks` và `raw-orderbook` đã nhận đủ dữ liệu nhưng chưa có consumer xử lý.
 
 ### 8. Spark: Bronze, Silver, Gold trong một job
 
