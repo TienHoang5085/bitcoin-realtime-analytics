@@ -5,7 +5,7 @@
 Hệ thống gồm ba luồng chạy trên cùng một bộ dịch vụ Docker Compose (hình~\ref{fig:kien-truc}):
 
 \begin{itemize}
-    \item \textbf{Luồng thời gian thực:} Binance (WebSocket, REST lấy bù) $\rightarrow$ Ingestion $\rightarrow$ Kafka topic \texttt{raw-ohlcv} $\rightarrow$ job Spark Structured Streaming (Bronze, Silver, Gold) $\rightarrow$ Delta Lake trên MinIO và MongoDB $\rightarrow$ Dashboard.
+    \item \textbf{Luồng thời gian thực:} Binance (WebSocket, REST lấy bù) $\rightarrow$ Ingestion $\rightarrow$ Kafka (ba topic dữ liệu thô; Spark chỉ đọc \texttt{raw-ohlcv}) $\rightarrow$ job Spark Structured Streaming (Bronze, Silver, Gold) $\rightarrow$ Delta Lake trên MinIO và MongoDB $\rightarrow$ Dashboard.
     \item \textbf{Luồng cảnh báo:} người dùng tạo luật qua alert-api (lưu ở MongoDB) $\rightarrow$ Spark đánh giá luật trên Gold mỗi batch $\rightarrow$ Kafka topic \texttt{alert-events} $\rightarrow$ alert-consumer $\rightarrow$ alert-api $\rightarrow$ notification-service $\rightarrow$ email hoặc webhook.
     \item \textbf{Luồng phân tích lịch sử:} file nến 1 phút từ \texttt{data.binance.vision} $\rightarrow$ job Spark batch $\rightarrow$ Delta Lake và MongoDB (collection \texttt{analytics\_*}) $\rightarrow$ trang Analytics của Dashboard.
 \end{itemize}
@@ -21,8 +21,8 @@ Hệ thống gồm ba luồng chạy trên cùng một bộ dịch vụ Docker C
 % Hàng 1: luồng thời gian thực
 \node[box, text width=22mm] (bn)   at (0,0)    {Binance\\WebSocket, REST};
 \node[box] (ing)  at (2.65,0)  {Ingestion\\(Python)};
-\node[box] (kraw) at (5.3,0)  {Kafka\\\texttt{raw-ohlcv}};
-\node[box, text width=24mm] (sp) at (8.0,0) {Spark Streaming\\Bronze, Silver, Gold};
+\node[box] (kraw) at (5.3,0)  {Kafka\\\texttt{raw-ohlcv} và\\2 topic thô khác};
+\node[box, text width=24mm] (sp) at (8.0,0) {Spark Streaming\\Bronze, Silver, Gold\\đánh giá luật};
 \node[box] (kal)  at (10.7,0) {Kafka\\\texttt{alert-events}};
 \node[box] (cons) at (13.35,0) {alert-consumer};
 % Hàng 2: lưu trữ, batch, luật
@@ -42,19 +42,19 @@ Hệ thống gồm ba luồng chạy trên cùng một bộ dịch vụ Docker C
 \draw[arr] (kal) -- (cons);
 \draw[arr] (cons) -- (api);
 \draw[arr] (api) -- (notif);
-\draw[arr] (api) -- node[font=\scriptsize, above]{luật} (mongo);
-\draw[arr] (sp) -- (delta);
+\draw[arr, {Latex[length=1.8mm]}-{Latex[length=1.8mm]}] (api) -- node[font=\scriptsize, above]{luật} (mongo);
+\draw[arr, {Latex[length=1.8mm]}-{Latex[length=1.8mm]}] (sp) -- (delta);
 \draw[arr, {Latex[length=1.8mm]}-{Latex[length=1.8mm]}] (sp.south east) -- (mongo.north west);
 \draw[arr] (hist) -- (batch);
-\draw[arr] (batch) -- (delta);
+\draw[arr, {Latex[length=1.8mm]}-{Latex[length=1.8mm]}] (batch) -- (delta);
 \draw[arr] (batch.south) -- ++(0,-0.6) -| node[lab, pos=0.25]{\texttt{analytics\_*}} ([xshift=-5mm]mongo.south);
 \draw[arr] ([xshift=3mm]mongo.south) -- ([xshift=3mm]dash.north);
 \end{tikzpicture}
-\caption{Kiến trúc tổng thể (ô xám: lưu trữ; mũi tên hai chiều: Spark ghi Gold, cảnh báo vào MongoDB và đọc luật từ đó)}
+\caption{Kiến trúc tổng thể (ô xám: lưu trữ; hai ô Kafka là các topic trên cùng một broker; mũi tên hai chiều: thành phần vừa ghi vừa đọc kho lưu trữ đó)}
 \label{fig:kien-truc}
 \end{figure}
 
-Kafka tách nguồn dữ liệu khỏi tầng xử lý: Ingestion vẫn ghi được khi Spark dừng, và Spark đọc lại từ vị trí đã lưu trong checkpoint. Delta Lake giữ toàn bộ lịch sử và là nơi Spark đọc lại khi cần; MongoDB chỉ giữ phần Dashboard và luồng cảnh báo cần đọc nhanh. Luồng giao dịch (\texttt{raw-crypto-ticks}) và sổ lệnh (\texttt{raw-orderbook}) đã được Ingestion đưa vào Kafka nhưng chưa có thành phần nào xử lý nên không vẽ trong hình.
+Kafka tách nguồn dữ liệu khỏi tầng xử lý: Ingestion vẫn ghi được khi Spark dừng, và Spark đọc lại từ vị trí đã lưu trong checkpoint. Delta Lake giữ toàn bộ lịch sử và là nơi Spark đọc lại khi cần; MongoDB chỉ giữ phần Dashboard và luồng cảnh báo cần đọc nhanh. Luồng giao dịch (\texttt{raw-crypto-ticks}) và sổ lệnh (\texttt{raw-orderbook}) đã được Ingestion đưa vào Kafka nhưng chưa có thành phần nào đọc, nên trong hình chỉ được ghi chú ở ô Kafka.
 
 \begin{table}[H]
 \centering
@@ -66,7 +66,7 @@ Kafka tách nguồn dữ liệu khỏi tầng xử lý: Ingestion vẫn ghi đư
 \textbf{Tầng} & \textbf{Công nghệ} & \textbf{Vai trò} \\
 \midrule
 Thu thập     & Python, WebSocket, REST & Nhận nến thời gian thực, lấy bù khi mất kết nối \\
-Hàng đợi     & Kafka 7.7.1 (KRaft, 1 broker) & Tách nguồn dữ liệu khỏi tầng xử lý \\
+Hàng đợi     & Kafka 3.7 (KRaft, 1 broker) & Tách nguồn dữ liệu khỏi tầng xử lý \\
 Xử lý        & Spark 3.5.2 Structured Streaming & Bronze, Silver, Gold, đánh giá luật cảnh báo \\
 Lưu trữ      & Delta Lake 3.2.0 trên MinIO; MongoDB & Lưu trữ lâu dài; phục vụ Dashboard \\
 Phục vụ      & Streamlit, FastAPI & Dashboard, API luật cảnh báo, gửi thông báo \\
@@ -76,7 +76,7 @@ Triển khai   & Docker Compose & Chạy toàn bộ hệ thống \\
 \end{table}
 
 \section{Tầng thu thập dữ liệu và Kafka}
-Tầng thu thập dữ liệu (\texttt{ingestion/}) đóng vai trò cầu nối giữa sàn giao dịch Binance~\cite{binance} và hệ thống xử lý phía sau, sử dụng Apache Kafka~\cite{kafka} làm hàng đợi trung gian để tách biệt nguồn phát dữ liệu thời gian thực khỏi tầng xử lý Spark và tầng cảnh báo. Toàn bộ hệ thống theo dõi 5 cặp tiền mã hóa: \texttt{BTCUSDT}, \texttt{ETHUSDT}, \texttt{BNBUSDT}, \texttt{SOLUSDT} và \texttt{XRPUSDT}.
+Tầng thu thập dữ liệu (\texttt{ingestion/}) đóng vai trò cầu nối giữa sàn giao dịch Binance~\cite{binance} và hệ thống xử lý phía sau, sử dụng Apache Kafka~\cite{kafka} làm hàng đợi trung gian để tách biệt nguồn phát dữ liệu thời gian thực khỏi tầng xử lý Spark và tầng cảnh báo (hình~\ref{fig:ingestion-flow}). Toàn bộ hệ thống theo dõi 5 cặp tiền mã hóa: \texttt{BTCUSDT}, \texttt{ETHUSDT}, \texttt{BNBUSDT}, \texttt{SOLUSDT} và \texttt{XRPUSDT}.
 
 \begin{figure}[H]
 \centering
@@ -107,27 +107,27 @@ Tầng thu thập dữ liệu (\texttt{ingestion/}) đóng vai trò cầu nối 
     \item \textbf{REST API lấy bù:} Gọi điểm cuối \texttt{GET /api/v3/klines} để kéo lại nến 1 phút bị thiếu khi khởi động dịch vụ, khi kết nối WebSocket bị gián đoạn và trong tác vụ đối soát định kỳ hằng ngày. Dữ liệu từ REST được chuẩn hóa về cùng cấu trúc 18 trường với luồng WebSocket (chỉ khác trường \texttt{source} mang giá trị \texttt{"rest"} thay vì \texttt{"websocket"}).
 \end{itemize}
 
-\paragraph{Thiết kế topic, partition và khóa message trên Kafka.} Apache Kafka phiên bản 7.7.1 chạy ở chế độ KRaft (loại bỏ ZooKeeper), quản lý 5 topic khởi tạo sẵn qua dịch vụ \texttt{kafka-init} (bảng~\ref{tab:kafka-topics}). Mỗi bản tin đẩy vào Kafka có khóa (\texttt{key}) là mã cặp tiền mã hóa mã hóa UTF-8 (ví dụ \texttt{BTCUSDT}) và giá trị (\texttt{value}) là chuỗi JSON chuẩn hóa UTF-8. Việc dùng \texttt{symbol} làm khóa đảm bảo mọi bản tin của cùng một coin đi vào cùng một partition và giữ đúng thứ tự thời gian; con số 5 partition được chọn tương ứng với 5 cặp coin để Spark đọc song song.
+\paragraph{Thiết kế topic, partition và khóa message trên Kafka.} Kafka (Apache Kafka 3.7, image Confluent Platform 7.7.1) chạy ở chế độ KRaft, không cần ZooKeeper, với 5 topic được tạo sẵn qua dịch vụ \texttt{kafka-init} (bảng~\ref{tab:kafka-topics}). Mỗi bản tin có khóa (\texttt{key}) là mã cặp coin (ví dụ \texttt{BTCUSDT}) và giá trị (\texttt{value}) là chuỗi JSON, cả hai mã hóa UTF-8. Dùng \texttt{symbol} làm khóa bảo đảm mọi bản tin của một coin đi vào cùng một partition nên giữ đúng thứ tự thời gian. Số partition được đặt bằng 5 theo số coin để Spark có thể đọc song song; phân bố thực tế giữa các partition được phân tích ở mục~\ref{sec:kafka}.
 
 \begin{table}[H]
 \centering
 \footnotesize
 \caption{Các topic Kafka trong hệ thống (mỗi topic có 5 partition, replication factor bằng 1)}
 \label{tab:kafka-topics}
-\begin{tabularx}{\textwidth}{L{3.1cm} L{2.8cm} L{2.8cm} X}
+\begin{tabularx}{\textwidth}{L{3.4cm} L{2.7cm} L{2.7cm} X}
 \toprule
 \textbf{Tên topic} & \textbf{Nguồn ghi} & \textbf{Nguồn đọc} & \textbf{Nội dung và vai trò} \\
 \midrule
 \texttt{raw-ohlcv} & Ingestion (WebSocket + REST) & Spark Streaming & Nến 1 phút chuẩn hóa 18 trường; đầu vào chính của pipeline Medallion \\
 \texttt{raw-crypto-ticks} & Ingestion (WebSocket) & Chưa có consumer & Dữ liệu từng giao dịch khớp lệnh theo thời gian thực \\
 \texttt{raw-orderbook} & Ingestion (WebSocket) & Chưa có consumer & Ảnh chụp giá và khối lượng best bid/ask ở đầu sổ lệnh \\
-\texttt{processed-\allowbreak signals} & Dự phòng cho Spark & Chưa có consumer & Dành cho tín hiệu giao dịch tổng hợp khi mở rộng \\
+\texttt{processed-\allowbreak signals} & Chưa dùng & Chưa dùng & Dự phòng cho tín hiệu giao dịch tổng hợp khi mở rộng \\
 \texttt{alert-events} & Spark Streaming & Alert Consumer & Sự kiện cảnh báo khi nến Gold thỏa mãn luật \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Hiện tại pipeline Spark chỉ tiêu thụ topic \texttt{raw-ohlcv} và xuất cảnh báo sang \texttt{alert-events}; hai topic \texttt{raw-crypto-ticks} và \texttt{raw-orderbook} vẫn nhận dữ liệu đầy đủ từ Binance để phục vụ mở rộng phân tích vi cấu trúc thị trường về sau.
+Hai topic \texttt{raw-crypto-ticks} và \texttt{raw-orderbook} vẫn được ghi đầy đủ để phục vụ phân tích vi cấu trúc thị trường khi mở rộng.
 
 \section{Tầng xử lý và Lakehouse}
 Tầng xử lý theo kiến trúc Medallion~\cite{medallion}: dữ liệu đi qua ba tầng Bronze, Silver và Gold, mỗi tầng sạch hơn và gần nhu cầu sử dụng hơn tầng trước. Cả ba tầng lưu dưới dạng bảng Delta Lake~\cite{delta} trên MinIO; Gold còn được ghi sang MongoDB để Dashboard đọc nhanh.
