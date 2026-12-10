@@ -205,32 +205,32 @@ Một job cho ba tầng, không tách thành ba job streaming nối nhau
 \paragraph{Cụm Spark.} Spark chạy ở chế độ Standalone gồm một Master và một Worker (2 core), driver được cấp 512 MB; có thể thêm worker ở máy khác. Ngoài job streaming còn ba job batch chạy theo yêu cầu, mô tả ở mục~\ref{sec:batch}.
 
 \section{Tầng phục vụ và cảnh báo}
-\paragraph{MongoDB làm tầng phục vụ.} Delta Lake trên MinIO phù hợp để lưu lâu dài và quét nhiều dữ liệu, nhưng mỗi lần đọc phải qua Spark hoặc thư viện Delta. Dashboard chỉ cần vài trăm nến mới nhất của một coin và một khung, nên hệ thống ghi thêm Gold sang MongoDB, kèm index trên khóa nến. Cũng vì vậy, MongoDB là nơi lưu luật cảnh báo, lịch sử cảnh báo và kết quả phân tích batch. Bảng~\ref{tab:mongo} liệt kê các collection và thành phần ghi vào từng collection.
+\paragraph{Vai trò của hai tầng lưu trữ.} Các bảng Delta Lake trên kho đối tượng tương thích S3 (dịch vụ \texttt{minio} trong Docker Compose) giữ dữ liệu lịch sử để Spark đọc lại và phân tích trên nhiều ngày hoặc nhiều tháng. Spark cũng ghi nến Gold sang MongoDB để Dashboard truy vấn trực tiếp, chẳng hạn lấy 300 nến gần nhất của một coin và một khung thời gian. MongoDB còn lưu luật cảnh báo, lịch sử cảnh báo và các kết quả phân tích batch phục vụ giao diện. Bảng~\ref{tab:mongo} liệt kê các collection và thành phần ghi vào từng collection.
 
 \begin{table}[H]
 \centering
 \footnotesize
 \caption{Các collection trong database \texttt{crypto\_analytics}}
 \label{tab:mongo}
-\begin{tabularx}{\textwidth}{L{3.4cm} L{2.8cm} >{\raggedright\arraybackslash}X}
+\begin{tabularx}{\textwidth}{L{4.5cm} L{3.1cm} >{\raggedright\arraybackslash}X}
 \toprule
 \textbf{Collection} & \textbf{Thành phần ghi} & \textbf{Nội dung, khóa và index} \\
 \midrule
-\texttt{gold\_ohlcv} & Spark streaming & Nến 5 phút đến 1 ngày kèm chỉ báo; upsert theo (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}), có unique index trên khóa này \\
-\texttt{alert\_rules} & alert-api (tạo, sửa); Spark (cooldown) & Luật cảnh báo; unique index trên \texttt{rule\_id}, index trên (\texttt{user\_id}, \texttt{symbol}, \texttt{timeframe}) và \texttt{is\_active}. Spark cập nhật \texttt{last\_triggered\_at} và \texttt{trigger\_count} \\
-\texttt{alert\_events} & Spark streaming & Lịch sử cảnh báo; index trên (\texttt{rule\_id}, \texttt{triggered\_at} giảm dần) \\
-\texttt{analytics\_daily\_stats}, \texttt{analytics\_correlation}, \texttt{analytics\_hourly\_profile} & Spark batch & Ba bảng kết quả phân tích lịch sử, ghi đè mỗi lần chạy \\
+\texttt{gold\_ohlcv} & Spark streaming & Nến từ khung 5 phút đến 1 ngày kèm chỉ báo. Upsert theo (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}). Job thử tạo unique index trên khóa này khi khởi động. Nếu khóa cũ bị trùng, job thử tạo index thường và giữ nguyên dữ liệu (mục~3.4). \\
+\texttt{alert\_rules} & alert-api, Spark streaming, \texttt{mongo-seed} & alert-api quản lý luật, Spark cập nhật \texttt{last\_triggered\_at} và \texttt{trigger\_count} khi kích hoạt, \texttt{mongo-seed} nạp luật mẫu khi collection rỗng. Unique index trên \texttt{rule\_id}, index trên (\texttt{user\_id}, \texttt{symbol}, \texttt{timeframe}) và trên \texttt{is\_active}. \\
+\texttt{alert\_events} & Spark streaming, alert-api (tùy nhánh) & Lịch sử cảnh báo. Index trên (\texttt{rule\_id}, \texttt{triggered\_at} giảm dần). \\
+\texttt{analytics\_daily\_stats}\newline \texttt{analytics\_correlation}\newline \texttt{analytics\_hourly\_profile} & Spark batch & Thống kê theo ngày, tương quan lợi nhuận theo giờ và tỷ trọng khối lượng theo giờ. Mỗi lần chạy ghi đè kết quả trong MongoDB nếu job xuất sang MongoDB (mục~\ref{sec:batch}). \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\paragraph{Dashboard} là ứng dụng Streamlit (\texttt{dashboard/app.py}) chỉ đọc MongoDB, không đọc Delta Lake hay Kafka. Mỗi trang đọc một collection, có bộ đệm 15--300 giây để không truy vấn lại mỗi lần người dùng thao tác (chi tiết ở mục~\ref{sec:dashboard}).
+\paragraph{Dashboard} là ứng dụng Streamlit (\texttt{dashboard/app.py}) đọc nến, thống kê, luật và lịch sử cảnh báo từ MongoDB. Các truy vấn có bộ đệm 15--300 giây tùy loại dữ liệu (mục~\ref{sec:dashboard}).
 
-\paragraph{Luồng cảnh báo.} Spark là thành phần duy nhất quyết định một luật có kích hoạt hay không và là nơi duy nhất ghi lịch sử cảnh báo. Các thành phần sau Spark chỉ chuyển tiếp:
+\paragraph{Luồng cảnh báo.} Spark đánh giá các luật cảnh báo trên nến Gold vừa tính. Kafka chuyển sự kiện từ Spark đến các dịch vụ gửi thông báo.
 \begin{enumerate}
     \item Người dùng tạo luật qua alert-api; luật gồm các điều kiện trên giá hoặc chỉ báo, nối bằng AND hoặc OR, kèm thời gian cooldown và kênh nhận (email, webhook).
     \item Mỗi batch, Spark đọc các luật đang bật từ MongoDB, ghép với nến Gold cùng coin và khung, đánh giá điều kiện, bỏ các luật còn trong cooldown.
-    \item Cảnh báo được ghi vào Kafka topic \texttt{alert-events}, Delta \texttt{gold/alert\_events} và MongoDB \texttt{alert\_events}; Spark cập nhật cooldown của luật.
+    \item Spark ghi cảnh báo vào topic Kafka \texttt{alert-events}, bảng Delta \texttt{gold/alert\_events} và collection MongoDB \texttt{alert\_events}, rồi cập nhật thời điểm kích hoạt và tăng bộ đếm của luật.
     \item alert-consumer đọc topic và gọi alert-api; alert-api tra kênh nhận của luật rồi chuyển cho notification-service gửi email hoặc webhook.
 \end{enumerate}
-Đưa phần đánh giá vào Spark giúp luật chạy trên đúng nến Gold vừa tính, không cần một dịch vụ khác đọc lại Gold. Kafka đứng giữa Spark và phần gửi thông báo để Spark không phải chờ máy chủ email hay webhook; nếu phần gửi tạm dừng, cảnh báo vẫn nằm trong topic.
+Trên nhánh \texttt{feat/batch-analytics}, alert-api còn ghi thêm một dòng lịch sử, cập nhật thời điểm kích hoạt và tăng bộ đếm khi xử lý yêu cầu gửi thông báo. Vì vậy, một cảnh báo có thể xuất hiện hai lần trong lịch sử và được đếm hai lần. Sau bản sửa ở mục~3.6, Spark là nơi duy nhất ghi lịch sử và cập nhật hai trường này. alert-api tiếp tục chuyển yêu cầu gửi thông báo. Qua Kafka, Spark có thể tiếp tục xử lý các batch mà không phải chờ máy chủ email hay webhook.

@@ -179,39 +179,41 @@ Giao diện Spark giữ lịch sử 1.000 job, 1.000 stage và 1.000 truy vấn,
 Kết quả đo trên cụm đúng cấu hình \texttt{docker-compose.yml} và chương 4: sau khi sửa, thời gian batch ổn định ở 25--33 giây, heap driver sau GC giữ ở 134--210 MB, không tăng.
 
 \section{Lưu trữ: Delta Lake và MongoDB}
-\paragraph{MinIO.} MinIO đóng vai trò kho đối tượng tương thích S3; Spark truy cập qua giao thức \texttt{s3a}. Dịch vụ \texttt{minio-init} tạo bucket \texttt{crypto-lake} khi khởi động. Dữ liệu nằm trên named volume \texttt{minio-data}, nên vẫn còn sau \texttt{docker compose down} (khác với Kafka, mục~3.2). Đường dẫn các bảng do hàm \texttt{delta\_path()} trong \texttt{spark/utils/spark\_session.py} tạo, theo dạng \texttt{s3a://crypto-lake/lakehouse/<tầng>/<bảng>}; checkpoint của Spark nằm ở \texttt{s3a://crypto-lake/checkpoints/} (hình~\ref{fig:minio}).
+\paragraph{MinIO.} MinIO đóng vai trò kho đối tượng tương thích S3; trong \texttt{docker-compose.yml}, dịch vụ \texttt{minio} dùng image Silo và lưu dữ liệu trên volume \texttt{minio-data}. Khi dịch vụ sẵn sàng, \texttt{minio-init} tạo hai bucket \texttt{crypto-lake} và \texttt{checkpoints} nếu chưa tồn tại. Spark truy cập kho qua \texttt{s3a}. Hàm \texttt{delta\_path()} trong \texttt{spark/utils/\allowbreak spark\_session.py} ghép tầng và tên bảng vào đường dẫn gốc mặc định \texttt{s3a://crypto-lake/\allowbreak lakehouse/}. Job streaming lưu checkpoint tại \texttt{s3a://crypto-lake/\allowbreak checkpoints/\allowbreak unified\_streaming}, trong chính bucket \texttt{crypto-lake}. Lệnh \texttt{docker compose down} giữ lại volume này.
 
 \begin{figure}[H]
 \centering
 \includegraphics[width=0.8\textwidth]{minio_lakehouse.png}
-\caption{Bucket \texttt{crypto-lake} trên MinIO Console với ba thư mục bronze, silver, gold (ảnh chụp trong lần chạy trọn hệ thống, tiền tố \texttt{e2e/})}
+\caption{Ba tầng Bronze, Silver và Gold dưới tiền tố \texttt{e2e/lakehouse/} trong bucket \texttt{crypto-lake} (ảnh MinIO Console chụp trong lần kiểm thử trọn hệ thống)}
 \label{fig:minio}
 \end{figure}
 
-\paragraph{Các bảng Delta.} Bảng~\ref{tab:delta-tables} liệt kê các bảng, cách chia partition và cách ghi. Bảng streaming chia theo \texttt{symbol} và ngày để truy vấn một coin trong một khoảng ngày chỉ đọc đúng các thư mục cần thiết.
+\paragraph{Các bảng Delta.} Bảng~\ref{tab:delta-tables} liệt kê các bảng, cột phân vùng và cách ghi. Ba bảng nến streaming chia theo \texttt{symbol} và \texttt{partition\_date} để truy vấn lọc theo coin và ngày có thể bỏ qua các phân vùng ngoài phạm vi. Riêng Gold còn chia theo \texttt{timeframe}. Với Bronze, Spark ghép mã truy vấn vào \texttt{txnAppId} và dùng số batch làm \texttt{txnVersion}. Khi cùng truy vấn chạy lại một batch đã ghi, Delta bỏ qua lần ghi lặp. Silver và Gold được tạo bằng lần ghi đầu tiên, sau đó cập nhật bằng \texttt{MERGE}.
 
 \begin{table}[H]
 \centering
 \footnotesize
-\caption{Các bảng Delta Lake trong bucket \texttt{crypto-lake/lakehouse}}
+\caption{Các bảng Delta Lake dưới tiền tố \texttt{lakehouse/} trong bucket \texttt{crypto-lake}}
 \label{tab:delta-tables}
-\begin{tabularx}{\textwidth}{L{3.3cm} L{3.9cm} L{2.6cm} >{\raggedright\arraybackslash}X}
+\begin{tabularx}{\textwidth}{L{4.0cm} L{3.4cm} L{3.3cm} >{\raggedright\arraybackslash}X}
 \toprule
 \textbf{Bảng} & \textbf{Partition} & \textbf{Cách ghi} & \textbf{Ghi bởi} \\
 \midrule
-\texttt{bronze/ohlcv} & \texttt{symbol}, \texttt{partition\_date} & Append + \texttt{txnVersion} & Spark streaming \\
-\texttt{silver/ohlcv} & \texttt{symbol}, \texttt{partition\_date} & \texttt{MERGE} & Spark streaming \\
-\texttt{gold/ohlcv} & \texttt{symbol}, \texttt{timeframe}, \texttt{partition\_date} & \texttt{MERGE} & Spark streaming \\
+\texttt{bronze/ohlcv} & \texttt{symbol},\newline \texttt{partition\_date} & Append với \texttt{txnAppId} và \texttt{txnVersion} & Spark streaming \\
+\texttt{silver/ohlcv} & \texttt{symbol},\newline \texttt{partition\_date} & \texttt{MERGE} & Spark streaming \\
+\texttt{gold/ohlcv} & \texttt{symbol}, \texttt{timeframe},\newline \texttt{partition\_date} & \texttt{MERGE} & Spark streaming \\
 \texttt{gold/alert\_events} & Không & Append & Spark streaming \\
-\texttt{silver/ohlcv\_history} & Như Silver & Ghi đè & \texttt{load\_history.py} \\
+\texttt{silver/ohlcv\_history} & \texttt{symbol},\newline \texttt{partition\_date} & Ghi đè & \texttt{load\_history.py} \\
 \texttt{gold/analytics\_*} & Không & Ghi đè & \texttt{batch\_analytics.py} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Mỗi lần \texttt{MERGE} hoặc append tạo thêm file mới, nên các bảng streaming tích nhiều file nhỏ: lúc đo, Bronze có 445 file (trung bình 64 KB), Silver 440 file (139 KB), Gold 917 file (17 KB). Mục~4.4 cho thấy với truy vấn quét cả năm, gộp file bằng \texttt{OPTIMIZE} nhanh hơn 6--7 lần; hệ thống chưa chạy \texttt{OPTIMIZE} định kỳ trên các bảng thật.
+Các lần ghi append và \texttt{MERGE} tạo file dữ liệu mới, nên các bảng streaming tích nhiều file nhỏ. Lúc đo, Bronze có 445 file (trung bình 64~KB), Silver có 440 file (139~KB) và Gold có 917 file (17~KB). Trong phép đo trên dữ liệu lịch sử ở mục~4.4, gộp file bằng \texttt{OPTIMIZE} giúp hai truy vấn quét cả năm nhanh hơn khoảng 6--7 lần (bảng~\ref{tab:truy-van}, so sánh A và B). Chạy \texttt{OPTIMIZE} định kỳ trên các bảng streaming là hướng cải thiện.
 
-\paragraph{MongoDB} (bản 7.0, dữ liệu trên volume \texttt{mongodb-data}) giữ các collection ở bảng~\ref{tab:mongo}. Spark ghi Gold qua MongoDB Spark Connector 10.3.0 ở chế độ upsert theo khóa nến. Khi job khởi động, hàm \texttt{\_ensure\_gold\_index()} tạo unique index trên khóa này; nếu collection đã có bản trùng từ trước, hàm tạo index thường thay vì xóa dữ liệu. alert-api tạo các index của \texttt{alert\_rules} và \texttt{alert\_events} lúc khởi động.
+\paragraph{MongoDB.} MongoDB 7.0 lưu dữ liệu trên volume \texttt{mongodb-data}. Các collection được liệt kê ở bảng~\ref{tab:mongo}. Spark dùng MongoDB Spark Connector~10.3.0 để ghi \texttt{gold\_ohlcv} với thao tác \texttt{replace} và bật upsert. Với khóa (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}), Spark thay thế document khớp khóa hoặc chèn document mới nếu chưa có khóa đó.
+
+Khi job khởi động, hàm \texttt{\_ensure\_gold\_index()} thử tạo unique index cho khóa nến. Nếu việc tạo unique index thất bại do có khóa trùng, hàm thử tạo index thường trên cùng ba trường và giữ lại các document cũ. Trong phép đối chiếu ở mục~4.1, collection kiểm thử có unique index và 5.480 document khớp 5.480 khóa nến trong Delta Gold (bảng~\ref{tab:do-dung}). Các index của \texttt{alert\_rules} và \texttt{alert\_events} do alert-api tạo khi khởi động.
 
 \section{Xử lý batch và truy vấn trên Delta Lake}
 \label{sec:batch}
@@ -265,22 +267,24 @@ Ví dụ một luật mẫu do \texttt{scripts/seed\_data.py} nạp sẵn:
 
 \section{Dashboard}
 \label{sec:dashboard}
-Dashboard là một ứng dụng Streamlit (\texttt{dashboard/app.py}, cổng 8501). Thanh bên cho chọn trang, cặp coin (5 coin) và khung thời gian (5 phút đến 1 ngày); giờ hiển thị theo giờ Việt Nam (UTC+7). Mọi trang chỉ đọc MongoDB, mỗi truy vấn có bộ đệm riêng (bảng~\ref{tab:dashboard}).
+Dashboard là ứng dụng Streamlit (\texttt{dashboard/app.py}) chạy trên cổng 8501. Thanh bên cho chọn một trong năm trang, năm cặp coin và các khung 5 phút, 15 phút, 1 giờ, 4 giờ, 1 ngày. Trang Dashboard dùng cặp coin và khung đã chọn để lọc nến Gold. Trang Analytics dùng cặp coin để làm nổi bật chuỗi biến động và chọn biểu đồ khối lượng theo giờ. Thời điểm nến và cảnh báo được hiển thị theo giờ Việt Nam (UTC+7).
+
+Các truy vấn lấy dữ liệu từ MongoDB và dùng bộ đệm theo từng hàm đọc (bảng~\ref{tab:dashboard}). Trang Dashboard mặc định tự làm mới sau mỗi 30 giây khi bật \textit{Enable Auto-refresh}. Nút \textit{Force Refresh} xóa bộ đệm dữ liệu và tải lại trang hiện tại (hình~\ref{fig:dashboard}).
 
 \begin{table}[H]
 \centering
 \footnotesize
-\caption{Các trang của Dashboard và nguồn dữ liệu}
+\caption{Các trang của Dashboard, nguồn dữ liệu và thời hạn bộ đệm}
 \label{tab:dashboard}
-\begin{tabularx}{\textwidth}{L{2.3cm} >{\raggedright\arraybackslash}X L{3.4cm} L{1.6cm}}
+\begin{tabularx}{\textwidth}{L{2.2cm} >{\raggedright\arraybackslash}X L{4.5cm} L{1.7cm}}
 \toprule
 \textbf{Trang} & \textbf{Nội dung} & \textbf{Collection} & \textbf{Bộ đệm} \\
 \midrule
-Dashboard & Giá mới nhất và \% thay đổi, biểu đồ nến kèm MA và Bollinger, RSI, MACD, nhận định xu hướng; tự làm mới mỗi 30 giây & \texttt{gold\_ohlcv} (300 nến gần nhất) & 30 giây \\
-Analytics & Độ biến động theo ngày, ma trận tương quan, tỉ lệ khối lượng theo giờ & \texttt{analytics\_*} & 300 giây \\
-Alert Rules & Danh sách luật (coin, khung, hành động); tab tạo luật mới là bản demo & \texttt{alert\_rules} & 30 giây \\
-History & 50 cảnh báo gần nhất: thời điểm, coin, hành động, giá, nội dung & \texttt{alert\_events} & 15 giây \\
-System & Trạng thái các thành phần (hiện là nội dung cố định) & Không & Không \\
+Dashboard & Giá đóng cửa mới nhất và mức thay đổi so với nến trước, biểu đồ nến với MA7 và MA25, RSI, MACD, tỷ lệ khối lượng và nhận định xu hướng. & \texttt{gold\_ohlcv} (tối đa 300 nến gần nhất) & 30 giây \\
+Analytics & Biến động theo ngày, ma trận tương quan lợi nhuận theo giờ và tỷ trọng khối lượng theo giờ. & \texttt{analytics\_daily\_stats}\newline \texttt{analytics\_correlation}\newline \texttt{analytics\_hourly\_profile} & 300 giây \\
+Alert Rules & Danh sách luật với coin, khung và hành động. Tab tạo luật là bản demo. & \texttt{alert\_rules} & 30 giây \\
+History & Tối đa 50 cảnh báo mới nhất, kèm thời điểm, coin, hành động, giá đóng cửa và nội dung. & \texttt{alert\_events} & 15 giây \\
+System & Hiển thị trạng thái mẫu cố định của MongoDB, Spark và Alert Engine. & --- & --- \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -288,16 +292,18 @@ System & Trạng thái các thành phần (hiện là nội dung cố định) &
 \begin{figure}[H]
 \centering
 \includegraphics[width=0.9\textwidth]{dashboard_1h.png}
-\caption{Trang Dashboard, khung 1 giờ (ảnh chụp ngày 2/12)}
+\caption{Trang Dashboard của BTCUSDT khung 1 giờ với biểu đồ nến, MA7 và MA25 (dữ liệu kiểm thử \texttt{crypto\_analytics\_e2e})}
 \label{fig:dashboard}
 \end{figure}
 
-Khi một chỉ báo chưa có giá trị (khung lớn chưa đủ lịch sử, mục~3.3.3), trang hiển thị dấu gạch ngang thay vì báo lỗi. Trang History từng bị lỗi khi có cảnh báo do phiên bản pyarrow yêu cầu NumPy 2.0; nhóm ghim \texttt{pyarrow==14.0.2} để sửa (mục~4.6).
+\paragraph{Hiển thị chỉ báo.} Khi khung thời gian chưa có đủ nến để tính chỉ báo (bảng~\ref{tab:chi-bao}), các ô RSI, MACD và tỷ lệ khối lượng hiển thị dấu gạch ngang nếu giá trị tương ứng bị thiếu. Phần nhận định xu hướng cũng báo đang chờ dữ liệu khi thiếu chỉ báo cần thiết.
+
+\paragraph{Luật và lịch sử cảnh báo.} Trang Alert Rules liệt kê các luật đã lưu (hình~\ref{fig:dashboard-rules}). Người dùng tạo luật qua alert-api. Nhóm cũng có thể nạp luật mẫu bằng script (mục~3.6). Trang History dùng \texttt{st.dataframe} để hiển thị cảnh báo.
 
 \begin{figure}[H]
 \centering
 \includegraphics[width=0.9\textwidth]{dashboard_alert_rules.png}
-\caption{Trang Alert Rules (ảnh chụp trong lần chạy trọn hệ thống, database \texttt{crypto\_analytics\_e2e})}
+\caption{Trang Alert Rules hiển thị luật \texttt{WATCH} cho BTCUSDT khung 5 phút trong lần kiểm thử trọn hệ thống (database \texttt{crypto\_analytics\_e2e})}
 \label{fig:dashboard-rules}
 \end{figure}
 
