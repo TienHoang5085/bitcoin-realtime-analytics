@@ -179,7 +179,39 @@ Giao diện Spark giữ lịch sử 1.000 job, 1.000 stage và 1.000 truy vấn,
 Kết quả đo trên cụm đúng cấu hình \texttt{docker-compose.yml} và chương 4: sau khi sửa, thời gian batch ổn định ở 25--33 giây, heap driver sau GC giữ ở 134--210 MB, không tăng.
 
 \section{Lưu trữ: Delta Lake và MongoDB}
-\goiy{Dương, 1,5 trang. Cấu trúc thư mục trên MinIO, cách chia partition, khóa upsert MongoDB, index. Nếu có làm phần truy vấn hoặc \texttt{OPTIMIZE} thì thêm ở đây; không làm thì không ghi.}
+\paragraph{MinIO.} MinIO đóng vai trò kho đối tượng tương thích S3; Spark truy cập qua giao thức \texttt{s3a}. Dịch vụ \texttt{minio-init} tạo bucket \texttt{crypto-lake} khi khởi động. Dữ liệu nằm trên named volume \texttt{minio-data}, nên vẫn còn sau \texttt{docker compose down} (khác với Kafka, mục~3.2). Đường dẫn các bảng do hàm \texttt{delta\_path()} trong \texttt{spark/utils/spark\_session.py} tạo, theo dạng \texttt{s3a://crypto-lake/lakehouse/<tầng>/<bảng>}; checkpoint của Spark nằm ở \texttt{s3a://crypto-lake/checkpoints/} (hình~\ref{fig:minio}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{minio_lakehouse.png}
+\caption{Bucket \texttt{crypto-lake} trên MinIO Console với ba thư mục bronze, silver, gold (ảnh chụp trong lần chạy trọn hệ thống, tiền tố \texttt{e2e/})}
+\label{fig:minio}
+\end{figure}
+
+\paragraph{Các bảng Delta.} Bảng~\ref{tab:delta-tables} liệt kê các bảng, cách chia partition và cách ghi. Bảng streaming chia theo \texttt{symbol} và ngày để truy vấn một coin trong một khoảng ngày chỉ đọc đúng các thư mục cần thiết.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các bảng Delta Lake trong bucket \texttt{crypto-lake/lakehouse}}
+\label{tab:delta-tables}
+\begin{tabularx}{\textwidth}{L{3.3cm} L{3.9cm} L{2.6cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Bảng} & \textbf{Partition} & \textbf{Cách ghi} & \textbf{Ghi bởi} \\
+\midrule
+\texttt{bronze/ohlcv} & \texttt{symbol}, \texttt{partition\_date} & Append + \texttt{txnVersion} & Spark streaming \\
+\texttt{silver/ohlcv} & \texttt{symbol}, \texttt{partition\_date} & \texttt{MERGE} & Spark streaming \\
+\texttt{gold/ohlcv} & \texttt{symbol}, \texttt{timeframe}, \texttt{partition\_date} & \texttt{MERGE} & Spark streaming \\
+\texttt{gold/alert\_events} & Không & Append & Spark streaming \\
+\texttt{silver/ohlcv\_history} & Như Silver & Ghi đè & \texttt{load\_history.py} \\
+\texttt{gold/analytics\_*} & Không & Ghi đè & \texttt{batch\_analytics.py} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Mỗi lần \texttt{MERGE} hoặc append tạo thêm file mới, nên các bảng streaming tích nhiều file nhỏ: lúc đo, Bronze có 445 file (trung bình 64 KB), Silver 440 file (139 KB), Gold 917 file (17 KB). Mục~4.4 cho thấy với truy vấn quét cả năm, gộp file bằng \texttt{OPTIMIZE} nhanh hơn 6--7 lần; hệ thống chưa chạy \texttt{OPTIMIZE} định kỳ trên các bảng thật.
+
+\paragraph{MongoDB} (bản 7.0, dữ liệu trên volume \texttt{mongodb-data}) giữ các collection ở bảng~\ref{tab:mongo}. Spark ghi Gold qua MongoDB Spark Connector 10.3.0 ở chế độ upsert theo khóa nến. Khi job khởi động, hàm \texttt{\_ensure\_gold\_index()} tạo unique index trên khóa này; nếu collection đã có bản trùng từ trước, hàm tạo index thường thay vì xóa dữ liệu. alert-api tạo các index của \texttt{alert\_rules} và \texttt{alert\_events} lúc khởi động.
 
 \section{Xử lý batch và truy vấn trên Delta Lake}
 \label{sec:batch}
@@ -201,17 +233,101 @@ Dữ liệu lịch sử nạp thẳng vào Delta, không đi qua Kafka và job s
 \end{figure}
 
 \section{Cảnh báo}
-\goiy{Hoàng, 1 trang. Mẫu luật (điều kiện, AND/OR, cooldown), luồng gửi, kênh webhook và email. Ghi rõ: Spark ghi \texttt{alert\_events} và \texttt{trigger\_count}, alert-api chỉ gửi thông báo.}
+Phần cảnh báo gồm ba dịch vụ trong \texttt{alert\_engine/}, cùng một image: alert-api (FastAPI, cổng 8000), alert-consumer và notification-service (FastAPI, cổng 8001). Việc đánh giá luật nằm trong job Spark (hàm \texttt{evaluate\_alerts} trong \texttt{unified\_streaming.py}).
+
+\paragraph{Luật cảnh báo.} Luật được tạo qua \texttt{POST /api/v1/rules/} (kèm header \texttt{X-User-Id}); API còn có các lệnh xem, sửa, xóa, bật/tắt và xem lịch sử của một luật. Mỗi luật có:
+\begin{itemize}
+    \item 1 đến 10 điều kiện, mỗi điều kiện gồm một trường (giá OHLC, khối lượng, \texttt{rsi\_14}, \texttt{macd}, \texttt{ma7}, \texttt{bb\_upper}, \texttt{vwap}, \texttt{volume\_ratio}, \texttt{candle\_pattern}...), một toán tử (\texttt{>}, \texttt{<}, \texttt{>=}, \texttt{<=}, \texttt{==}, \texttt{!=}, \texttt{crosses\_above}, \texttt{crosses\_below}) và một ngưỡng;
+    \item cách nối điều kiện \texttt{AND} hoặc \texttt{OR}, hành động \texttt{BUY}, \texttt{SELL} hoặc \texttt{WATCH};
+    \item thời gian cooldown từ 60 đến 86.400 giây (mặc định 300) và kênh nhận \texttt{email} và/hoặc \texttt{webhook}; API kiểm tra có địa chỉ email hoặc URL webhook tương ứng.
+\end{itemize}
+
+Ví dụ một luật mẫu do \texttt{scripts/seed\_data.py} nạp sẵn:
+
+\begin{lstlisting}[caption={Luật mua khi RSI khung 1 giờ của BTC dưới 30}]
+{ "symbol": "BTCUSDT", "timeframe": "1h",
+  "conditions": [ { "field": "rsi_14", "operator": "<", "value": 30.0 } ],
+  "logic": "AND", "action": "BUY",
+  "notification_channels": ["email"], "cooldown_seconds": 300, "is_active": true }
+\end{lstlisting}
+
+\paragraph{Đánh giá trong Spark.} Mỗi batch, sau khi ghi Gold, Spark đọc các luật đang bật từ MongoDB và ghép với nến Gold mới theo (\texttt{symbol}, \texttt{timeframe}). Toán tử \texttt{crosses\_above}/\texttt{crosses\_below} so giá trị hiện tại với giá trị của nến trước trong cùng khung. Spark bỏ các luật còn trong cooldown, và nếu một luật thỏa ở nhiều nến trong batch thì chỉ giữ nến mới nhất. Nến lấy bù (trước thời điểm job khởi động) vẫn được ghi vào Gold nhưng không được đánh giá, để không gửi cảnh báo cho dữ liệu cũ. Cảnh báo được ghi vào Kafka \texttt{alert-events}, Delta \texttt{gold/alert\_events}, MongoDB \texttt{alert\_events}; sau đó Spark cập nhật \texttt{last\_triggered\_at} và \texttt{trigger\_count} của luật.
+
+\paragraph{Gửi thông báo.} alert-consumer đọc topic \texttt{alert-events} (consumer group \texttt{alert-\allowbreak consumer-\allowbreak group}, tự commit offset sau khi xử lý) và gọi \texttt{POST /api/\allowbreak v1/\allowbreak notifications/\allowbreak dispatch} của alert-api. Gọi lỗi thì thử lại tối đa 3 lần, chờ 2, rồi 4 giây; vẫn lỗi thì ghi sự kiện vào file dead-letter trên volume \texttt{alert-consumer-dlq} để xem lại. alert-api tra kênh nhận của luật và chuyển sang notification-service:
+\begin{itemize}
+    \item \textbf{Email:} gửi qua SMTP có TLS (cấu hình \texttt{SMTP\_HOST}, \texttt{SMTP\_USER}, \texttt{SMTP\_PASSWORD} trong \texttt{.env}), nội dung HTML gồm giá, chỉ báo và hành động.
+    \item \textbf{Webhook:} gửi JSON tới URL của luật, thời gian chờ 10 giây; nếu luật có \texttt{webhook\_secret} thì kèm chữ ký HMAC-SHA256 ở header \texttt{X-Crypto-Signature}.
+\end{itemize}
+
+\paragraph{Mỗi dữ liệu một nơi ghi.} Ban đầu alert-api cũng ghi \texttt{alert\_events} và tăng \texttt{trigger\_count} khi nhận cảnh báo, nên mỗi cảnh báo bị ghi hai lần (mục~4.6, bài học~6). Bản sửa (nhánh \texttt{fix/alert-double-count}, chưa merge vào nhánh chính lúc viết) bỏ phần ghi ở alert-api: Spark ghi lịch sử và cooldown vì chính nó cần cooldown để quyết định; alert-api chỉ gửi thông báo.
+
+\paragraph{Hạn chế.} API nhận cả khung \texttt{1m}, \texttt{3m}, \texttt{30m}, nhưng Gold chỉ có 5 phút đến 1 ngày, nên luật ở các khung này không bao giờ kích hoạt. Nếu gửi email hoặc webhook lỗi, alert-api chỉ ghi log và vẫn trả thành công cho alert-consumer, nên thông báo đó không được gửi lại. Cảnh báo có thể lặp hoặc mất khi Spark chạy lại batch (bảng~\ref{tab:ghi-lai}). Tab tạo luật trên Dashboard mới là bản demo; luật được tạo qua API (trang Swagger \texttt{/docs}) hoặc script nạp mẫu.
 
 \section{Dashboard}
-\goiy{Dương, 1 trang. Các trang và nguồn dữ liệu của từng trang. Dùng ảnh chụp sau khi merge các bản sửa.}
+\label{sec:dashboard}
+Dashboard là một ứng dụng Streamlit (\texttt{dashboard/app.py}, cổng 8501). Thanh bên cho chọn trang, cặp coin (5 coin) và khung thời gian (5 phút đến 1 ngày); giờ hiển thị theo giờ Việt Nam (UTC+7). Mọi trang chỉ đọc MongoDB, mỗi truy vấn có bộ đệm riêng (bảng~\ref{tab:dashboard}).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các trang của Dashboard và nguồn dữ liệu}
+\label{tab:dashboard}
+\begin{tabularx}{\textwidth}{L{2.3cm} >{\raggedright\arraybackslash}X L{3.4cm} L{1.6cm}}
+\toprule
+\textbf{Trang} & \textbf{Nội dung} & \textbf{Collection} & \textbf{Bộ đệm} \\
+\midrule
+Dashboard & Giá mới nhất và \% thay đổi, biểu đồ nến kèm MA và Bollinger, RSI, MACD, nhận định xu hướng; tự làm mới mỗi 30 giây & \texttt{gold\_ohlcv} (300 nến gần nhất) & 30 giây \\
+Analytics & Độ biến động theo ngày, ma trận tương quan, tỉ lệ khối lượng theo giờ & \texttt{analytics\_*} & 300 giây \\
+Alert Rules & Danh sách luật (coin, khung, hành động); tab tạo luật mới là bản demo & \texttt{alert\_rules} & 30 giây \\
+History & 50 cảnh báo gần nhất: thời điểm, coin, hành động, giá, nội dung & \texttt{alert\_events} & 15 giây \\
+System & Trạng thái các thành phần (hiện là nội dung cố định) & Không & Không \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \begin{figure}[H]
 \centering
 \includegraphics[width=0.9\textwidth]{dashboard_1h.png}
-\caption{Dashboard khung 1 giờ (ảnh chụp ngày 2/12, cần chụp lại sau khi merge)}
+\caption{Trang Dashboard, khung 1 giờ (ảnh chụp ngày 2/12)}
 \label{fig:dashboard}
 \end{figure}
 
+Khi một chỉ báo chưa có giá trị (khung lớn chưa đủ lịch sử, mục~3.3.3), trang hiển thị dấu gạch ngang thay vì báo lỗi. Trang History từng bị lỗi khi có cảnh báo do phiên bản pyarrow yêu cầu NumPy 2.0; nhóm ghim \texttt{pyarrow==14.0.2} để sửa (mục~4.6).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{dashboard_alert_rules.png}
+\caption{Trang Alert Rules (ảnh chụp trong lần chạy trọn hệ thống, database \texttt{crypto\_analytics\_e2e})}
+\label{fig:dashboard-rules}
+\end{figure}
+
 \section{Triển khai}
-\goiy{Hoàng, nửa trang. Docker Compose: danh sách service, tài nguyên (RAM) cần, cách chạy. Hướng dẫn chi tiết để ở Phụ lục.}
+Toàn bộ hệ thống chạy bằng Docker Compose (\texttt{docker-compose.yml}) trên một mạng \texttt{crypto-net}. Bảng~\ref{tab:services} liệt kê các dịch vụ chạy lâu dài cùng giới hạn bộ nhớ khai báo; tổng giới hạn khoảng 6 GB, nên máy cần khoảng 8 GB RAM trở lên cho Docker. Ngoài ra có ba dịch vụ chạy một lần rồi thoát: \texttt{kafka-init} tạo 5 topic, \texttt{minio-init} tạo bucket, \texttt{mongo-seed} nạp luật mẫu.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các dịch vụ trong Docker Compose}
+\label{tab:services}
+\begin{tabularx}{\textwidth}{L{3.6cm} >{\raggedright\arraybackslash}X L{2.6cm} L{1.9cm}}
+\toprule
+\textbf{Dịch vụ} & \textbf{Vai trò} & \textbf{Cổng} & \textbf{RAM tối đa} \\
+\midrule
+\texttt{kafka} & Broker Kafka (KRaft) & 9092 & 768 MB \\
+\texttt{minio} & Kho đối tượng cho Delta Lake & 9000, 9001 (console) & 512 MB \\
+\texttt{mongodb} & Tầng phục vụ & 27017 & 256 MB \\
+\texttt{spark-master} & Spark Master & 7077, 8082 (UI) & 512 MB \\
+\texttt{spark-worker} & Worker 2 core & & 2 GB \\
+\texttt{spark-unified-job} & Driver của job streaming & 4040 (UI) & 1 GB \\
+\texttt{ingestion-service} & WebSocket, lấy bù REST, lịch đối soát & & 256 MB \\
+\texttt{alert-api} & API luật, nhận và chuyển cảnh báo & 8000 & 256 MB \\
+\texttt{alert-consumer} & Đọc \texttt{alert-events}, gọi alert-api & & 128 MB \\
+\texttt{notification-\allowbreak service} & Gửi email, webhook & 8001 & 128 MB \\
+\texttt{dashboard} & Streamlit & 8501 & 256 MB \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Thứ tự khởi động dựa vào \texttt{depends\_on} và healthcheck: Spark và \texttt{kafka-init} chờ Kafka sẵn sàng, Ingestion chờ \texttt{kafka-init} tạo xong topic, alert-api và Dashboard chờ MongoDB. Dữ liệu MinIO, MongoDB, file marker của Ingestion và file dead-letter nằm trên named volume nên còn sau khi tắt container; Kafka thì chưa có volume (mục~3.2). Mật khẩu SMTP đặt trong file \texttt{.env}, không đưa vào repo. Lệnh chạy và địa chỉ truy cập các giao diện ở phụ lục~B.
+
+Repo còn có manifest Kubernetes (\texttt{k8s/}, \texttt{helm/}) và hướng dẫn \texttt{RunProject.md}, cùng hai workflow GitHub Actions: CI (\texttt{ci.yml}) chạy lint, \texttt{pytest} và build các image; CD (\texttt{cd.yml}) build và đẩy image. Mọi phép đo trong báo cáo đều chạy trên Docker Compose.

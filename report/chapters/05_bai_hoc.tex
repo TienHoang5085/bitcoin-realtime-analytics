@@ -3,7 +3,7 @@
 % Mỗi bài học phải có một con số ở mục "Kết quả".
 \chapter{BÀI HỌC KINH NGHIỆM}
 
-\goiy{Mỗi bài học tối đa 1 trang, kết quả phải có con số. Có thể thêm: Dashboard crash do phiên bản pyarrow và NumPy (Dương); Kafka không có volume (Hoàng). Tổng cộng khoảng 6--8 bài học.}
+Chương này tóm tắt bảy bài học rút ra trong quá trình làm. Mỗi bài học gồm vấn đề gặp phải, cách đã thử, giải pháp, kết quả đo được sau khi sửa và điểm rút ra. Số liệu chi tiết ở chương~4.
 
 \baihoc{Bài học 1: Không để mất nến khi mất kết nối}
 {Khi đối chiếu dữ liệu lưu trong hệ thống với dữ liệu gốc từ Binance, nhóm phát hiện ngày 25/11 mỗi coin bị thiếu 21--22 nến 1 phút (Bronze chỉ nhận được các bản tin chưa đóng \texttt{is\_closed=false} của những phút đó nên Spark không đưa vào Silver), và trong lần chạy trọn hệ thống 2 giờ 50 phút mỗi coin vẫn thiếu 1 nến dù pipeline không báo lỗi. Nguyên nhân gốc đến từ việc luồng WebSocket của Binance không gửi lại các cây nến đã đóng trong khoảng thời gian kết nối bị đứt hoặc khi dịch vụ khởi động lại.}
@@ -41,11 +41,11 @@
 {Lỗi phải hiện ra, không được ghi log rồi đi tiếp. Phải thử bằng sự cố thật vì khi MinIO tắt pipeline không báo lỗi mà đứng chờ, nên muốn phát hiện sớm cần theo dõi thời gian batch.}
 
 \baihoc{Bài học 6: Một sự kiện được ghi ở hai nơi}
-{\goiy{Hoàng. Spark và alert-api cùng ghi \texttt{alert\_events} và \texttt{trigger\_count}.}}
-{\goiy{Không có; lỗi phát hiện khi chạy trọn hệ thống và được sửa trực tiếp.}}
-{\goiy{Mỗi dữ liệu chỉ có một nơi ghi (Spark).}}
-{\goiy{10 $\rightarrow$ 5 bản ghi cho 5 cảnh báo.}}
-{\goiy{Xác định rõ thành phần nào sở hữu dữ liệu nào.}}
+{Khi chạy trọn hệ thống 2 giờ 50 phút (mục~4.5), webhook nhận đúng 26 cảnh báo nhưng \texttt{trigger\_count} của luật bằng 52 và \texttt{alert\_events} có 52 bản ghi: 26 do Spark ghi khi phát hiện cảnh báo, 26 do alert-api ghi khi gửi thông báo. Lịch sử cảnh báo trên Dashboard vì thế hiện mỗi cảnh báo hai lần.}
+{Không có cách tạm nào. Mỗi thành phần khi test riêng đều đúng: Spark ghi một bản ghi cho mỗi cảnh báo, alert-api cũng ghi một bản ghi cho mỗi lần gửi. Lỗi chỉ lộ ra khi hai thành phần chạy cùng nhau và đếm lại ở MongoDB.}
+{Mỗi dữ liệu chỉ có một nơi ghi. Spark là nơi phát hiện cảnh báo nên là nơi duy nhất ghi \texttt{alert\_events} và tăng \texttt{trigger\_count}; endpoint gửi thông báo của alert-api chỉ tra kênh nhận của luật và chuyển sang dịch vụ gửi thông báo, không ghi MongoDB nữa.}
+{Thử lại với MongoDB, Kafka, alert-consumer, alert-api và dịch vụ gửi thông báo thật trong container tạm, 5 cảnh báo: trước khi sửa có 10 bản ghi và \texttt{trigger\_count} bằng 10, sau khi sửa còn 5 và 5; webhook nhận đủ 5 cảnh báo trong cả hai lần (bảng~\ref{tab:sau-sua}). Các bản ghi trùng cũ trong MongoDB chưa được xóa.}
+{Khi nhiều thành phần cùng chạm vào một bảng, phải xác định rõ thành phần nào sở hữu dữ liệu nào ngay từ thiết kế. Đếm lại dữ liệu ở đích sau khi chạy cả chuỗi mới thấy được lỗi này, test từng phần thì không.}
 
 \baihoc{Bài học 7: Spark Master không có recovery mode}
 {Khi thử chịu lỗi trên cụm hai laptop, các sự cố ở worker (kill worker, ngắt Wi-Fi) được xử lý tốt, nhưng việc kill rồi bật lại Spark Master thì không. Master mới khởi động không có trạng thái, ra lệnh kill executor của ứng dụng đang chạy và batch sau đó treo mãi.}

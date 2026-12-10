@@ -2,10 +2,32 @@
 \chapter{KẾT LUẬN VÀ HƯỚNG PHÁT TRIỂN}
 
 \section{Kết quả đạt được}
-\goiy{Gạch đầu dòng, mỗi dòng một con số đã đo ở chương 4.}
+Nhóm đã xây dựng một hệ thống phân tích giá tiền mã hóa gần thời gian thực chạy trọn trên Docker Compose: Ingestion nhận nến của 5 coin từ Binance, đẩy qua Kafka; Spark Structured Streaming làm sạch, tổng hợp theo 5 khung thời gian (5 phút đến 1 ngày), tính chỉ báo, ghi vào Delta Lake trên MinIO và MongoDB; Dashboard hiển thị biểu đồ và chỉ báo; luật cảnh báo do người dùng tạo được kiểm tra trong Spark và gửi qua webhook hoặc email. Kết quả đo được ở chương~4:
+\begin{itemize}
+    \item \textbf{Độ đúng:} sau khi sửa, Silver 18.816 / 18.816 nến, Gold 5.480 / 5.480 khung và MongoDB 5.480 document khớp phép tính lại độc lập từ Bronze, 0 dòng lệch. Chỉ báo theo khung khớp phép tính một lần trên 13.603 / 13.603 khung của BTCUSDT.
+    \item \textbf{Chạy trọn với dữ liệu thật 2 giờ 50 phút:} độ trễ Gold khung 5 phút có trung vị 133 giây, lớn nhất 140 giây khi không có sự cố (mục tiêu dưới 3 phút); 168 nến 1 phút mỗi coin, chỉ thiếu 1 nến so với Binance, 0 sai giá trị; 26 cảnh báo đến webhook với độ trễ trung vị 3,9 giây.
+    \item \textbf{Chịu lỗi:} qua các sự cố tắt MongoDB, tắt MinIO, kill Spark driver, kill worker và ngắt mạng laptop 2, dữ liệu không mất, không trùng (13.500 / 13.500 message trên cụm hai laptop). Khi chạy trọn hệ thống, dữ liệu mới nhất trong MongoDB chậm tối đa 314 giây lúc dừng toàn bộ hệ thống 60 giây, sau đó tự phục hồi.
+    \item \textbf{Hiệu năng:} thời gian batch ổn định 25--33 giây thay vì tăng dần đến 253 giây; heap driver sau GC 134--210 MB thay vì tăng đến hết bộ nhớ.
+    \item \textbf{Xử lý batch:} nạp 2.628.000 nến lịch sử của một năm trong 132 giây; ba bảng phân tích khớp phép tính lại bằng pandas. Gộp file nhỏ và chia partition theo coin (cách C ở bảng~\ref{tab:truy-van}) đưa truy vấn OHLC theo ngày trên cả năm từ 147,8 giây xuống 0,79 giây.
+    \item \textbf{Sau khi sửa lỗi:} không mất nến nào qua 3 sự cố mất kết nối (trước khi sửa mất 9 / 21 nến mỗi coin); mỗi cảnh báo chỉ còn một bản ghi (10 xuống 5 bản ghi cho 5 cảnh báo).
+\end{itemize}
 
 \section{Hạn chế}
-\goiy{Ghi trung thực: một broker Kafka, không có volume; Spark Master không có recovery mode; laptop chính là điểm lỗi duy nhất; nến đến muộn không làm tính lại chỉ báo các nến sau; khung lớn thiếu lịch sử vì backfill tối đa 48 giờ; dữ liệu cũ chưa tính lại; chưa xử lý luồng giao dịch và sổ lệnh.}
+\begin{itemize}
+    \item \textbf{Điểm lỗi duy nhất:} Kafka chỉ có một broker và chưa gắn volume, nên \texttt{docker compose down} xóa toàn bộ message trong Kafka. Spark Master chạy Standalone không có recovery mode, bật lại Master thì job treo cho đến khi khởi động lại driver. Trên cụm hai laptop, laptop 1 (Kafka, MinIO, MongoDB, Master, driver) là điểm lỗi duy nhất.
+    \item \textbf{Dữ liệu:} nến đến muộn chen vào giữa chuỗi không làm tính lại chỉ báo của các nến sau nó. Lấy bù khi khởi động chỉ lấy tối đa 48 giờ, nên chỉ báo ở khung lớn (4 giờ, 1 ngày) còn trống đến khi đủ lịch sử. Dữ liệu cũ (nến trùng, bản ghi cảnh báo trùng) ghi trước khi sửa chưa được tính lại hoặc xóa.
+    \item \textbf{Cảnh báo:} API nhận luật ở khung 1, 3 và 30 phút nhưng Gold chỉ có từ 5 phút đến 1 ngày, nên các luật này không bao giờ kích hoạt; gửi email hoặc webhook lỗi thì không được thử lại; cảnh báo vẫn có thể lặp nếu Spark dừng đúng lúc đang gửi.
+    \item \textbf{Phạm vi:} Spark chỉ xử lý luồng nến; luồng giao dịch và sổ lệnh đã vào Kafka nhưng chưa có consumer. Các phép đo chạy trên một máy, một worker, tải theo nhịp thời gian thực của 5 coin, chưa thử tải lớn hơn.
+    \item \textbf{Kiểm thử:} job streaming chưa có unit test riêng; CI bỏ qua các test Spark và bước cài thư viện gọi tới file \texttt{requirements.dev.txt} không có trong repo. Một số bản sửa vẫn nằm trên nhánh riêng, chưa gộp vào nhánh chính.
+\end{itemize}
 
 \section{Hướng phát triển}
-\goiy{Kafka nhiều broker; Master HA bằng ZooKeeper; đổi cách chia partition và chạy \texttt{OPTIMIZE} định kỳ cho các bảng thật (hiện file trung bình 17--139 KB); đưa job batch vào lịch chạy; Kubernetes; xử lý thêm topic giao dịch và sổ lệnh.}
+\begin{itemize}
+    \item Chạy Kafka nhiều broker có volume và tăng hệ số nhân bản; bật chế độ phục hồi cho Spark Master (nhiều Master dùng ZooKeeper).
+    \item Đổi cách chia partition (theo coin hoặc theo tháng) và chạy \texttt{OPTIMIZE} định kỳ cho các bảng thật, vì hiện file trung bình chỉ 17--139 KB; kết quả ở bảng~\ref{tab:truy-van} cho thấy số file ảnh hưởng mạnh đến truy vấn quét rộng.
+    \item Đưa các job batch (\texttt{load\_history.py}, \texttt{batch\_analytics.py}) vào lịch chạy định kỳ và dùng dữ liệu lịch sử làm ngữ cảnh cho chỉ báo ở khung lớn.
+    \item Thêm khung 1, 3 và 30 phút vào Gold hoặc bỏ chúng khỏi danh sách khung của luật; thử lại khi gửi thông báo lỗi.
+    \item Viết unit test cho job streaming, sửa CI để chạy được test, kể cả test Spark trong container.
+    \item Triển khai lên Kubernetes bằng các manifest và Helm chart đã có trong repo.
+    \item Xử lý thêm luồng giao dịch và sổ lệnh (ví dụ khối lượng mua bán chủ động, chênh lệch giá mua--bán).
+\end{itemize}

@@ -2,14 +2,59 @@
 \chapter{KIẾN TRÚC VÀ THIẾT KẾ}
 
 \section{Kiến trúc tổng thể}
-\goiy{Vẽ lại sơ đồ cho khớp với code hiện tại; chỉ vẽ thành phần có chạy thật. Hình dưới là sơ đồ của nhóm trước (\texttt{ArchitectureImage/overall.png}), cần thay. Kèm một đoạn mô tả luồng: Binance $\rightarrow$ Ingestion $\rightarrow$ Kafka $\rightarrow$ Spark (Bronze, Silver, Gold) $\rightarrow$ Delta Lake trên MinIO và MongoDB $\rightarrow$ Dashboard, Alert.}
+Hệ thống gồm ba luồng chạy trên cùng một bộ dịch vụ Docker Compose (hình~\ref{fig:kien-truc}):
+
+\begin{itemize}
+    \item \textbf{Luồng thời gian thực:} Binance (WebSocket, REST lấy bù) $\rightarrow$ Ingestion $\rightarrow$ Kafka topic \texttt{raw-ohlcv} $\rightarrow$ job Spark Structured Streaming (Bronze, Silver, Gold) $\rightarrow$ Delta Lake trên MinIO và MongoDB $\rightarrow$ Dashboard.
+    \item \textbf{Luồng cảnh báo:} người dùng tạo luật qua alert-api (lưu ở MongoDB) $\rightarrow$ Spark đánh giá luật trên Gold mỗi batch $\rightarrow$ Kafka topic \texttt{alert-events} $\rightarrow$ alert-consumer $\rightarrow$ alert-api $\rightarrow$ notification-service $\rightarrow$ email hoặc webhook.
+    \item \textbf{Luồng phân tích lịch sử:} file nến 1 phút từ \texttt{data.binance.vision} $\rightarrow$ job Spark batch $\rightarrow$ Delta Lake và MongoDB (collection \texttt{analytics\_*}) $\rightarrow$ trang Analytics của Dashboard.
+\end{itemize}
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.9\textwidth]{kien_truc_cu.png}
-\caption{Kiến trúc tổng thể (tạm dùng sơ đồ cũ, cần vẽ lại)}
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, text width=20mm, font=\scriptsize},
+    store/.style={box, fill=gray!15},
+    arr/.style={-{Latex[length=1.8mm]}, thick},
+    lab/.style={font=\scriptsize, fill=white, inner sep=1pt}
+]
+% Hàng 1: luồng thời gian thực
+\node[box, text width=22mm] (bn)   at (0,0)    {Binance\\WebSocket, REST};
+\node[box] (ing)  at (2.65,0)  {Ingestion\\(Python)};
+\node[box] (kraw) at (5.3,0)  {Kafka\\\texttt{raw-ohlcv}};
+\node[box, text width=24mm] (sp) at (8.0,0) {Spark Streaming\\Bronze, Silver, Gold};
+\node[box] (kal)  at (10.7,0) {Kafka\\\texttt{alert-events}};
+\node[box] (cons) at (13.35,0) {alert-consumer};
+% Hàng 2: lưu trữ, batch, luật
+\node[box] (hist)  at (2.65,-1.9)  {File lịch sử\\Binance Vision};
+\node[box] (batch) at (5.3,-1.9)  {Spark batch\\(3 job)};
+\node[store] (delta) at (8.0,-1.9) {Delta Lake\\trên MinIO};
+\node[store, text width=14mm] (mongo) at (10.7,-1.9) {MongoDB};
+\node[box] (api)   at (13.35,-1.9) {alert-api\\(FastAPI)};
+% Hàng 3: phục vụ
+\node[box] (dash)  at (10.7,-3.9) {Dashboard\\(Streamlit)};
+\node[box, text width=23mm] (notif) at (13.35,-3.9) {notification-service\\(email, webhook)};
+% Mũi tên
+\draw[arr] (bn) -- (ing);
+\draw[arr] (ing) -- (kraw);
+\draw[arr] (kraw) -- (sp);
+\draw[arr] (sp) -- (kal);
+\draw[arr] (kal) -- (cons);
+\draw[arr] (cons) -- (api);
+\draw[arr] (api) -- (notif);
+\draw[arr] (api) -- node[font=\scriptsize, above]{luật} (mongo);
+\draw[arr] (sp) -- (delta);
+\draw[arr, {Latex[length=1.8mm]}-{Latex[length=1.8mm]}] (sp.south east) -- (mongo.north west);
+\draw[arr] (hist) -- (batch);
+\draw[arr] (batch) -- (delta);
+\draw[arr] (batch.south) -- ++(0,-0.6) -| node[lab, pos=0.25]{\texttt{analytics\_*}} ([xshift=-5mm]mongo.south);
+\draw[arr] ([xshift=3mm]mongo.south) -- ([xshift=3mm]dash.north);
+\end{tikzpicture}
+\caption{Kiến trúc tổng thể (ô xám: lưu trữ; mũi tên hai chiều: Spark ghi Gold, cảnh báo vào MongoDB và đọc luật từ đó)}
 \label{fig:kien-truc}
 \end{figure}
+
+Kafka tách nguồn dữ liệu khỏi tầng xử lý: Ingestion vẫn ghi được khi Spark dừng, và Spark đọc lại từ vị trí đã lưu trong checkpoint. Delta Lake giữ toàn bộ lịch sử và là nơi Spark đọc lại khi cần; MongoDB chỉ giữ phần Dashboard và luồng cảnh báo cần đọc nhanh. Luồng giao dịch (\texttt{raw-crypto-ticks}) và sổ lệnh (\texttt{raw-orderbook}) đã được Ingestion đưa vào Kafka nhưng chưa có thành phần nào xử lý nên không vẽ trong hình.
 
 \begin{table}[H]
 \centering
@@ -160,4 +205,32 @@ Một job cho ba tầng, không tách thành ba job streaming nối nhau
 \paragraph{Cụm Spark.} Spark chạy ở chế độ Standalone gồm một Master và một Worker (2 core), driver được cấp 512 MB; có thể thêm worker ở máy khác. Ngoài job streaming còn ba job batch chạy theo yêu cầu, mô tả ở mục~\ref{sec:batch}.
 
 \section{Tầng phục vụ và cảnh báo}
-\goiy{Dương (MongoDB, Dashboard), Hoàng (cảnh báo). Luồng cảnh báo: alert-api lưu luật $\rightarrow$ Spark đánh giá trên Gold $\rightarrow$ topic \texttt{alert-events} $\rightarrow$ alert-consumer $\rightarrow$ notification-service $\rightarrow$ webhook hoặc email.}
+\paragraph{MongoDB làm tầng phục vụ.} Delta Lake trên MinIO phù hợp để lưu lâu dài và quét nhiều dữ liệu, nhưng mỗi lần đọc phải qua Spark hoặc thư viện Delta. Dashboard chỉ cần vài trăm nến mới nhất của một coin và một khung, nên hệ thống ghi thêm Gold sang MongoDB, kèm index trên khóa nến. Cũng vì vậy, MongoDB là nơi lưu luật cảnh báo, lịch sử cảnh báo và kết quả phân tích batch. Bảng~\ref{tab:mongo} liệt kê các collection và thành phần ghi vào từng collection.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các collection trong database \texttt{crypto\_analytics}}
+\label{tab:mongo}
+\begin{tabularx}{\textwidth}{L{3.4cm} L{2.8cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Collection} & \textbf{Thành phần ghi} & \textbf{Nội dung, khóa và index} \\
+\midrule
+\texttt{gold\_ohlcv} & Spark streaming & Nến 5 phút đến 1 ngày kèm chỉ báo; upsert theo (\texttt{symbol}, \texttt{timeframe}, \texttt{window\_start}), có unique index trên khóa này \\
+\texttt{alert\_rules} & alert-api (tạo, sửa); Spark (cooldown) & Luật cảnh báo; unique index trên \texttt{rule\_id}, index trên (\texttt{user\_id}, \texttt{symbol}, \texttt{timeframe}) và \texttt{is\_active}. Spark cập nhật \texttt{last\_triggered\_at} và \texttt{trigger\_count} \\
+\texttt{alert\_events} & Spark streaming & Lịch sử cảnh báo; index trên (\texttt{rule\_id}, \texttt{triggered\_at} giảm dần) \\
+\texttt{analytics\_daily\_stats}, \texttt{analytics\_correlation}, \texttt{analytics\_hourly\_profile} & Spark batch & Ba bảng kết quả phân tích lịch sử, ghi đè mỗi lần chạy \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Dashboard} là ứng dụng Streamlit (\texttt{dashboard/app.py}) chỉ đọc MongoDB, không đọc Delta Lake hay Kafka. Mỗi trang đọc một collection, có bộ đệm 15--300 giây để không truy vấn lại mỗi lần người dùng thao tác (chi tiết ở mục~\ref{sec:dashboard}).
+
+\paragraph{Luồng cảnh báo.} Spark là thành phần duy nhất quyết định một luật có kích hoạt hay không và là nơi duy nhất ghi lịch sử cảnh báo. Các thành phần sau Spark chỉ chuyển tiếp:
+\begin{enumerate}
+    \item Người dùng tạo luật qua alert-api; luật gồm các điều kiện trên giá hoặc chỉ báo, nối bằng AND hoặc OR, kèm thời gian cooldown và kênh nhận (email, webhook).
+    \item Mỗi batch, Spark đọc các luật đang bật từ MongoDB, ghép với nến Gold cùng coin và khung, đánh giá điều kiện, bỏ các luật còn trong cooldown.
+    \item Cảnh báo được ghi vào Kafka topic \texttt{alert-events}, Delta \texttt{gold/alert\_events} và MongoDB \texttt{alert\_events}; Spark cập nhật cooldown của luật.
+    \item alert-consumer đọc topic và gọi alert-api; alert-api tra kênh nhận của luật rồi chuyển cho notification-service gửi email hoặc webhook.
+\end{enumerate}
+Đưa phần đánh giá vào Spark giúp luật chạy trên đúng nến Gold vừa tính, không cần một dịch vụ khác đọc lại Gold. Kafka đứng giữa Spark và phần gửi thông báo để Spark không phải chờ máy chủ email hay webhook; nếu phần gửi tạm dừng, cảnh báo vẫn nằm trong topic.

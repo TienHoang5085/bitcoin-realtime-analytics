@@ -35,12 +35,14 @@
 
 - **Dòng trên tiêu đề:** Báo cáo bài tập lớn · IT4931 Lưu trữ và xử lý dữ liệu lớn
 - **Tiêu đề:** HỆ THỐNG THU THẬP, XỬ LÝ VÀ PHÂN TÍCH DỮ LIỆU TIỀN MÃ HÓA THỜI GIAN THỰC TỪ BINANCE
-- **GVHD:** TS. **[CẦN BỔ SUNG]**
-- **Mã lớp:** **[CẦN BỔ SUNG]**
-- **Nhóm:** **[CẦN BỔ SUNG]**
+- **GVHD:** TS. Nguyễn Thị Trang
+- **Mã lớp:** 172927
+- **Nhóm:** 5
 - **Thành viên:**
+  - Mai Tiến Hoàng (20235085), nhóm trưởng
+  - Vũ Hải Minh (20235166)
   - Hoàng Ngọc Nam (20235172)
-  - Hoàng, Hải Minh, Dương **[CẦN BỔ SUNG họ tên, MSSV]**
+  - Nguyễn Thanh Dương (20235060)
 - **Dòng cuối:** Hà Nội, 12/2026
 
 ### 2. Mục lục
@@ -167,7 +169,7 @@ Sơ đồ ba luồng, vẽ lại theo mô tả ở chương 2 của báo cáo:
   - Luồng: alert-api (người dùng tạo luật) → Spark đánh giá luật trên Gold → Kafka `alert-events` → alert-consumer, notification-service → webhook hoặc email.
   - Luật có điều kiện, AND/OR, cooldown.
   - Chỉ Spark ghi `alert_events` và `trigger_count`.
-- **[CẦN BỔ SUNG]** Dương: cấu trúc lưu trữ, các trang Dashboard. Hoàng: một luật mẫu. Mục 3.4, 3.6, 3.7 của báo cáo chưa viết.
+- **Luật mẫu:** BTCUSDT, khung 1h, `rsi_14 < 30` → BUY, cooldown 300 s, gửi email.
 
 ### 12. Phân tích batch trên một năm dữ liệu
 
@@ -276,7 +278,6 @@ Dữ liệu Binance thật, 5 coin, 2 giờ 50 phút, 4 sự cố theo lịch, c
 
 ## Cần nhóm xác nhận
 
-1. Họ tên, MSSV của Hoàng, Hải Minh, Dương; tên GVHD, mã lớp, số nhóm (slide 1).
-2. Sơ đồ kiến trúc ở slide 5 được vẽ lại theo chương 2 của báo cáo. Hoàng xem giúp có đúng với code không; nếu đúng thì dùng luôn sơ đồ này cho báo cáo mục 2.1.
-3. Slide 11 chờ mục 3.4, 3.6, 3.7 của báo cáo. Nếu các mục đó không kịp viết, slide vẫn giữ được như hiện tại.
-4. Thời lượng trình bày có đúng khoảng 15 phút không? Nếu ngắn hơn, gộp slide 6 với 7 và slide 12 với 13.
+1. Sơ đồ kiến trúc ở slide 5 được vẽ lại theo chương 2 của báo cáo; Hoàng xem giúp có đúng với code không.
+2. Slide 11 dùng luật mẫu ở mục 3.6 của báo cáo; Dương và Hoàng xem lại nội dung lưu trữ và cảnh báo.
+3. Thời lượng trình bày có đúng khoảng 15 phút không? Nếu ngắn hơn, gộp slide 6 với 7 và slide 12 với 13.

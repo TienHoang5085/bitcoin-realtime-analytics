@@ -10,17 +10,53 @@
 \toprule
 \textbf{Thành viên} & \textbf{Phần phụ trách} & \textbf{Đóng góp chính} & \textbf{Mức độ hoàn thành} \\
 \midrule
-Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & \goiy{...} & 100\% \\
-Hải Minh & Thu thập dữ liệu, Kafka & Rà soát và kiểm thử tầng Ingestion/Kafka KRaft; bổ sung kiểm tra dữ liệu đầu vào (\texttt{validation.py}), xử lý \texttt{BufferError} (\texttt{kafka\_utils.py}), sửa gán cứng \texttt{is\_closed} của REST, reset backoff WebSocket và viết unit test \texttt{tests/test\_ingestion.py} & 100\% \\
+Mai Tiến Hoàng (nhóm trưởng) & Tích hợp, cảnh báo, triển khai & Điều phối nhóm, ghép các thành phần chạy chung trên Docker Compose (cập nhật cấu hình cho tương thích); rà soát luồng cảnh báo (alert-api, alert-consumer, notification-service) và các test cảnh báo; viết phần kiến trúc tổng thể, cảnh báo, triển khai, kết luận; tổng hợp báo cáo & 100\% \\
+Vũ Hải Minh & Thu thập dữ liệu, Kafka & Rà soát và kiểm thử tầng Ingestion/Kafka KRaft; bổ sung kiểm tra dữ liệu đầu vào (\texttt{validation.py}), xử lý \texttt{BufferError} (\texttt{kafka\_utils.py}), sửa gán cứng \texttt{is\_closed} của REST, reset backoff WebSocket và viết unit test \texttt{tests/test\_ingestion.py} & 100\% \\
 Hoàng Ngọc Nam      & Xử lý Spark, kiểm thử          & Rà soát pipeline Spark và sửa 12 lỗi (trùng nến, chỉ báo theo khung, ghi trùng khi chạy lại, batch lỗi bị bỏ qua, thời gian batch tăng dần); viết job batch \texttt{load\_history.py}, \texttt{batch\_analytics.py}, \texttt{query\_benchmark.py}; kiểm thử chịu lỗi (sự cố lưu trữ, cụm 2 laptop), hiệu năng và chạy trọn hệ thống với dữ liệu thật; sửa lỗi mất nến khi mất kết nối và lỗi đếm cảnh báo hai lần & 100\% \\
-Dương               & Lưu trữ, Dashboard             & \goiy{...} & 100\% \\
+Nguyễn Thanh Dương  & Lưu trữ, Dashboard             & Rà soát tầng lưu trữ (bảng Delta Lake trên MinIO, collection và index MongoDB) và Dashboard Streamlit (5 trang, cache theo trang); viết phần lưu trữ và Dashboard & 100\% \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \chapter{Hướng dẫn chạy hệ thống}
-\goiy{Yêu cầu máy (RAM, Docker Desktop), các lệnh \texttt{docker compose}, địa chỉ Dashboard, Spark UI, MinIO; cách chạy test. Lấy từ \texttt{RunProject.md}, chạy thử lại trước khi nộp.}
+\paragraph{Yêu cầu.} Docker Desktop có Docker Compose v2; máy nên có từ 8 GB RAM vì tổng giới hạn bộ nhớ của các container khoảng 6 GB (bảng~\ref{tab:services}); cần kết nối Internet để nhận dữ liệu từ Binance.
 
-\begin{lstlisting}[language=bash, caption={Khởi động hệ thống}]
-docker compose up -d
+\paragraph{Cấu hình.} Sao chép \texttt{.env.example} thành \texttt{.env}. Muốn gửi cảnh báo qua email thì điền \texttt{SMTP\_HOST}, \texttt{SMTP\_PORT}, \texttt{SMTP\_USER}, \texttt{SMTP\_PASSWORD} và \texttt{EMAIL\_FROM}; không điền thì vẫn dùng được kênh webhook.
+
+\begin{lstlisting}[language=bash, caption={Khởi động, theo dõi và tắt hệ thống}]
+cp .env.example .env
+docker compose up -d --build
+docker compose ps
+docker compose logs -f spark-unified-job
+docker compose down
 \end{lstlisting}
+
+Lệnh thứ hai build image và chạy toàn bộ dịch vụ; \texttt{ps} xem trạng thái các container; \texttt{logs} theo dõi log job Spark; \texttt{down} tắt hệ thống, dữ liệu MinIO và MongoDB vẫn còn trên volume.
+
+Ba dịch vụ \texttt{kafka-init}, \texttt{minio-init} và \texttt{mongo-seed} chạy một lần rồi dừng (trạng thái \texttt{Exited (0)} là bình thường). Job Spark có chu kỳ 2 phút, nên sau vài phút Dashboard mới có nến khung 5 phút đầu tiên.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Địa chỉ truy cập khi chạy bằng Docker Compose}
+\label{tab:dia-chi}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{6.4cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Giao diện} & \textbf{Địa chỉ} & \textbf{Ghi chú} \\
+\midrule
+Dashboard & \texttt{http://localhost:8501} & \\
+Spark Master UI & \texttt{http://localhost:8082} & Spark job UI ở cổng 4040 \\
+MinIO Console & \texttt{http://localhost:9001} & Tài khoản mặc định \texttt{admin} / \texttt{password} \\
+Alert API (Swagger) & \texttt{http://localhost:8000/docs} & Tạo, sửa, xóa luật cảnh báo \\
+MongoDB & \texttt{mongodb://root:changeme@\allowbreak localhost:27017} & Kết nối bằng MongoDB Compass \\
+Kafka & \texttt{localhost:9092} & \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[language=bash, caption={Chạy kiểm thử}]
+pip install -r requirements.txt
+pytest tests/test_ingestion.py tests/test_alert_engine.py tests/test_alert_api.py
+\end{lstlisting}
+
+Các test Spark cần PySpark nên chạy trong container Spark (mục~4.7).

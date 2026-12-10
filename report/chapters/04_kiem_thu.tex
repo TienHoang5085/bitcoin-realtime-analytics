@@ -221,7 +221,6 @@ Bản ghi \texttt{alert\_events} cho 5 cảnh báo & 10 & 5 \\
 \end{table}
 
 \section{Kiểm thử tự động}
-\goiy{Còn thiếu: test cảnh báo (\texttt{tests/test\_alert\_api.py} có 13 hàm test, \texttt{tests/test\_alert\_engine.py} có 24) và tình trạng CI (\texttt{.github/workflows/ci.yml}). Phần Ingestion và Spark đã xong.}
 
 \paragraph{Kiểm thử tầng Ingestion và Kafka.}
 Trước khi ghép toàn hệ thống, tầng Ingestion và Kafka được kiểm tra ở hai mức:
@@ -239,3 +238,15 @@ Các test Spark cần PySpark nên được chạy trong container Spark. Trên 
 \end{itemize}
 
 Job streaming \texttt{unified\_streaming.py} chưa có unit test riêng. Độ đúng của nó được kiểm bằng script tính lại độc lập từ Bronze (\texttt{tests/fault\_tolerance/verify.py}) trong mọi lần thử ở các mục 4.1 đến 4.5, thay vì bằng test tự động. Viết lại \texttt{test\_spark\_jobs.py} cho các hàm của job mới (lọc nến đã đóng, loại trùng, tổng hợp Gold, chỉ báo khi chưa đủ nến) là việc nên làm tiếp theo.
+
+
+\paragraph{Kiểm thử phần cảnh báo.}
+Có hai file, tổng cộng 37 test:
+\begin{itemize}
+    \item \texttt{tests/test\_alert\_engine.py} (24 test): so sánh từng điều kiện với mọi toán tử, kể cả \texttt{crosses\_above} và \texttt{crosses\_below} (cần giá trị của nến trước), giá trị rỗng và toán tử lạ đều trả về sai; ghép điều kiện bằng AND và OR; chỉ xét luật đúng coin, đúng khung và đang bật; kiểm tra dữ liệu đầu vào của luật (mẫu nến không hợp lệ, chọn kênh email hoặc webhook mà thiếu địa chỉ, cooldown ngoài khoảng 60--86.400 giây).
+    \item \texttt{tests/test\_alert\_api.py} (13 test): gọi thẳng các endpoint của alert-api bằng \texttt{TestClient} của FastAPI, MongoDB được thay bằng đối tượng giả: kiểm tra sức khỏe, tạo luật (trả 201 và \texttt{rule\_id}, thiếu header người dùng hoặc dữ liệu sai thì trả 422), liệt kê luật, và gửi thông báo cho luật không tồn tại thì trả 404. File tự bỏ qua nếu máy chưa cài \texttt{fastapi}, \texttt{httpx} hoặc \texttt{motor}.
+\end{itemize}
+Chạy lại trên máy cá nhân (Python 3.12, cài đúng phiên bản trong \texttt{requirements.txt}: \texttt{fastapi 0.111.0}, \texttt{pydantic 2.7.0}, \texttt{motor 3.4.0}, \texttt{pymongo 4.6.1}), cả 37 test đều qua. Cần cài đúng \texttt{pymongo 4.6.1}: với bản \texttt{pymongo} mới nhất, \texttt{motor 3.4.0} không import được và 13 test API báo lỗi. Hai giới hạn của bộ test này: hàm so luật được test (\texttt{alert\_engine/evaluator/rule\_engine.py}) không được dịch vụ nào gọi, vì khi chạy thật luật được so bên trong job Spark (mục~3.6), nên các test này không kiểm phần so luật đang chạy thật; và alert-consumer cùng dịch vụ gửi thông báo chưa có test tự động, chỉ được kiểm khi chạy cùng cả hệ thống ở mục~4.5 và 4.6.
+
+\paragraph{Tích hợp liên tục.}
+Workflow \texttt{.github/workflows/ci.yml} chạy khi push lên nhánh \texttt{main} hoặc \texttt{develop} và khi mở pull request vào \texttt{main}. Workflow có ba phần: kiểm tra định dạng code bằng \texttt{flake8}, \texttt{black} và \texttt{isort}; nếu bước này qua thì chạy \texttt{pytest} trên Python 3.11 với một MongoDB chạy kèm; và build các image Docker (alert-engine, ingestion, dashboard, Spark). Bước \texttt{pytest} bỏ qua \texttt{test\_spark\_jobs.py}, \texttt{test\_spark\_udfs.py} và mọi test có chữ \texttt{spark}, nên các test Spark ở trên chỉ chạy được trong container Spark. Bước cài thư viện của workflow gọi \texttt{pip install -r requirements.dev.txt}, nhưng file này không có trong repo, nên theo nội dung workflow thì bước test sẽ dừng ở chỗ cài thư viện trước khi chạy được test nào. Nhóm chưa xem lại kết quả các lần chạy trên GitHub Actions để xác nhận; cần thêm file này (hoặc bỏ dòng đó) để CI thật sự chạy test.
