@@ -18,7 +18,7 @@ Nhóm đã xây dựng một hệ thống phân tích giá tiền mã hóa gần
     \item \textbf{Dữ liệu:} nến đến muộn chen vào giữa chuỗi không làm tính lại chỉ báo của các nến sau nó. Lấy bù khi khởi động chỉ lấy tối đa 48 giờ, nên chỉ báo ở khung lớn (4 giờ, 1 ngày) còn trống đến khi đủ lịch sử. Dữ liệu cũ (nến trùng, bản ghi cảnh báo trùng) ghi trước khi sửa chưa được tính lại hoặc xóa.
     \item \textbf{Cảnh báo:} API nhận luật ở khung 1, 3 và 30 phút nhưng Gold chỉ có từ 5 phút đến 1 ngày, nên các luật này không bao giờ kích hoạt; gửi email hoặc webhook lỗi thì không được thử lại; cảnh báo vẫn có thể lặp nếu Spark dừng đúng lúc đang gửi.
     \item \textbf{Phạm vi:} Spark chỉ xử lý luồng nến; luồng giao dịch và sổ lệnh đã vào Kafka nhưng chưa có consumer. Các phép đo chạy trên một máy, một worker, tải theo nhịp thời gian thực của 5 coin, chưa thử tải lớn hơn.
-    \item \textbf{Kiểm thử:} job streaming chưa có unit test riêng; CI bỏ qua các test Spark và bước cài thư viện gọi tới file \texttt{requirements.dev.txt} không có trong repo. Một số bản sửa vẫn nằm trên nhánh riêng, chưa gộp vào nhánh chính.
+    \item \textbf{Kiểm thử:} job streaming chưa có unit test riêng; CI trên GitHub Actions chưa qua lần nào vì dừng ở bước kiểm tra định dạng code, nên chưa tự động chạy được test hay build image; cấu hình CI cũng bỏ qua các test Spark. Một số bản sửa vẫn nằm trên nhánh riêng, chưa gộp vào nhánh chính.
 \end{itemize}
 
 \section{Hướng phát triển}

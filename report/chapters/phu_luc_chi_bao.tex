@@ -1,0 +1,59 @@
+% Phụ lục. Giải thích các chỉ báo kỹ thuật, theo đúng công thức trong spark/jobs/unified_streaming.py.
+\chapter{Giải thích các chỉ báo kỹ thuật}
+\label{chap:chi-bao}
+
+Các chỉ báo được tính riêng cho từng coin và từng khung thời gian, theo thứ tự thời gian của nến. Ký hiệu: nến thứ $t$ có giá mở $O_t$, giá cao nhất $H_t$, giá thấp nhất $L_t$, giá đóng $C_t$ và khối lượng $V_t$. Ở Silver một nến là nến 1 phút; ở Gold là một nến của khung đang xét, ví dụ nến 1 giờ. Mọi trung bình dưới đây là trung bình cộng của $N$ nến gần nhất, tính cả nến hiện tại. Số nến tối thiểu của từng chỉ báo ở bảng~\ref{tab:chi-bao}. Các ngưỡng như 70 và 30 của RSI chỉ là cách đọc thông dụng; hệ thống không dùng ngưỡng cố định nào, người dùng tự đặt ngưỡng trong luật cảnh báo.
+
+\paragraph{Đường trung bình động (\texttt{ma7}, \texttt{ma25}, \texttt{ma99}).}
+\[ MA_N(t) = \frac{1}{N}\sum_{i=0}^{N-1} C_{t-i} \]
+Đường trung bình làm mượt dao động ngắn để thấy xu hướng: giá nằm trên đường trung bình thường được hiểu là đang tăng; đường ngắn (\texttt{ma7}) cắt lên đường dài (\texttt{ma25}) là dấu hiệu đà tăng. \texttt{ma99} chỉ có ở Silver.
+
+\paragraph{Dải Bollinger (\texttt{bb\_upper}, \texttt{bb\_lower}).}
+\[ bb\_upper = MA_{20} + 2\sigma_{20}, \qquad bb\_lower = MA_{20} - 2\sigma_{20} \]
+trong đó $\sigma_{20}$ là độ lệch chuẩn mẫu của giá đóng 20 nến gần nhất. Dải rộng ra khi giá biến động mạnh và hẹp lại khi giá đi ngang. Giá chạm hoặc vượt dải trên (dải dưới) cho thấy giá đang cao (thấp) bất thường so với mức trung bình gần đây.
+
+\paragraph{Biên độ dao động trung bình (\texttt{atr\_14}).}
+\[ TR_t = \max\bigl(H_t - L_t,\; |H_t - C_{t-1}|,\; |L_t - C_{t-1}|\bigr), \qquad ATR_{14}(t) = \frac{1}{14}\sum_{i=0}^{13} TR_{t-i} \]
+True Range là biên độ của nến, tính cả khoảng nhảy giá so với giá đóng của nến trước. ATR đo mức dao động chứ không cho biết giá tăng hay giảm: ATR lớn nghĩa là thị trường đang biến động mạnh.
+
+\paragraph{Chỉ số sức mạnh tương đối (\texttt{rsi\_14}).}
+Với $\Delta_t = C_t - C_{t-1}$, gọi $G$ là trung bình phần tăng ($\Delta_t$ nếu $\Delta_t > 0$, ngược lại 0) và $L$ là trung bình phần giảm ($-\Delta_t$ nếu $\Delta_t < 0$, ngược lại 0) qua 14 lần thay đổi gần nhất:
+\[ RSI_{14} = 100 - \frac{100}{1 + G/L} \]
+Nếu $L = 0$ (không có lần giảm nào) thì RSI bằng 100. RSI nằm trong khoảng 0--100; trên 70 thường được xem là mua quá mức, dưới 30 là bán quá mức. Cần 15 nến vì 15 nến mới cho 14 lần thay đổi giá. Công thức gốc làm mượt $G$ và $L$ theo hàm mũ; hệ thống dùng trung bình cộng nên giá trị khác các nền tảng như TradingView.
+
+\paragraph{MACD (\texttt{macd}, \texttt{macd\_signal}).}
+\[ macd = MA_{12} - MA_{26}, \qquad macd\_signal(t) = \frac{1}{9}\sum_{i=0}^{8} macd_{t-i} \]
+\texttt{macd} dương nghĩa là giá trung bình ngắn hạn cao hơn dài hạn, tức đà tăng; \texttt{macd} cắt lên \texttt{macd\_signal} thường được xem là tín hiệu mua, cắt xuống là tín hiệu bán. \texttt{macd} cần 26 nến; \texttt{macd\_signal} cần thêm 8 nến để có 9 giá trị \texttt{macd}, tổng cộng 34 nến. Công thức gốc dùng trung bình hàm mũ (EMA) thay cho trung bình cộng.
+
+\paragraph{Giá trung bình theo khối lượng (\texttt{vwap}).}
+\[ vwap(t) = \frac{\sum_{i=0}^{20} P_{t-i} V_{t-i}}{\sum_{i=0}^{20} V_{t-i}}, \qquad P_t = \frac{H_t + L_t + C_t}{3} \]
+Đây là giá trung bình mà nến có khối lượng lớn được tính nặng hơn. Giá nằm trên VWAP cho thấy bên mua đang chiếm ưu thế. Hệ thống tính trên 21 nến gần nhất, khác cách tính thông dụng là cộng dồn từ đầu ngày. Chỉ có ở Gold.
+
+\paragraph{Tỷ lệ khối lượng (\texttt{volume\_ratio}).}
+\[ volume\_ratio(t) = \frac{V_t}{\frac{1}{20}\sum_{i=0}^{19} V_{t-i}} \]
+Lớn hơn 1 nghĩa là khối lượng nến hiện tại cao hơn trung bình 20 nến gần nhất; bằng 2 là gấp đôi. Giá vượt dải Bollinger hoặc đường trung bình khi khối lượng cao thường được xem là đáng tin hơn khi khối lượng thấp.
+
+\paragraph{Mức thay đổi giá (\texttt{price\_change\_pct}).}
+\[ price\_change\_pct = \frac{C_t - C_{t-1}}{C_{t-1}} \times 100 \]
+Phần trăm thay đổi của giá đóng so với nến trước. Chỉ có ở Silver.
+
+\paragraph{Phân loại nến (\texttt{candle\_pattern}).}
+Với thân nến $B = |C_t - O_t|$, biên độ $R = H_t - L_t$, bóng trên $U = H_t - \max(O_t, C_t)$ và bóng dưới $D = \min(O_t, C_t) - L_t$, mỗi nến được xét lần lượt theo bảng~\ref{tab:mau-nen} và nhận nhãn của điều kiện đầu tiên thỏa mãn.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Các nhãn của \texttt{candle\_pattern}, xét theo thứ tự từ trên xuống}
+\label{tab:mau-nen}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{4.6cm} X}
+\toprule
+\textbf{Nhãn} & \textbf{Điều kiện} & \textbf{Ý nghĩa} \\
+\midrule
+\texttt{HAMMER} & $D \ge 2B$, $U \le D/2$, $C_t > O_t$ & Bóng dưới dài: giá bị đẩy xuống rồi hồi lên \\
+\texttt{SHOOTING\_STAR} & $U \ge 2B$, $D \le U/2$, $C_t < O_t$ & Bóng trên dài: giá lên cao rồi bị đẩy xuống \\
+\texttt{DOJI} & $B < 0{,}05R$ & Giá mở và giá đóng gần bằng nhau: thị trường phân vân \\
+\texttt{BULLISH}, \texttt{BEARISH} & $B > 0{,}8R$, tăng ($C_t > O_t$) hoặc giảm & Thân dài: tăng hoặc giảm mạnh trong cả nến \\
+\texttt{NEUTRAL} & Các trường hợp còn lại & \\
+\bottomrule
+\end{tabularx}
+\end{table}
