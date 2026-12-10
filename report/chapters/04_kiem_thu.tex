@@ -244,9 +244,53 @@ Job streaming \texttt{unified\_streaming.py} chưa có unit test riêng. Độ �
 
 
 \paragraph{Kiểm thử phần cảnh báo.}
-Có hai file, tổng cộng 37 test:
+Bộ kiểm thử phần cảnh báo gồm hai file với tổng cộng 37 test:
 \begin{itemize}
-    \item \texttt{tests/test\_alert\_engine.py} (24 test): so sánh từng điều kiện với mọi toán tử, kể cả \texttt{crosses\_above} và \texttt{crosses\_below} (cần giá trị của nến trước), giá trị rỗng và toán tử lạ đều trả về sai; ghép điều kiện bằng AND và OR; chỉ xét luật đúng coin, đúng khung và đang bật; kiểm tra dữ liệu đầu vào của luật (mẫu nến không hợp lệ, chọn kênh email hoặc webhook mà thiếu địa chỉ, cooldown ngoài khoảng 60--86.400 giây).
-    \item \texttt{tests/test\_alert\_api.py} (13 test): gọi thẳng các endpoint của alert-api bằng \texttt{TestClient} của FastAPI, MongoDB được thay bằng đối tượng giả: kiểm tra sức khỏe, tạo luật (trả 201 và \texttt{rule\_id}, thiếu header người dùng hoặc dữ liệu sai thì trả 422), liệt kê luật, và gửi thông báo cho luật không tồn tại thì trả 404. File tự bỏ qua nếu máy chưa cài \texttt{fastapi}, \texttt{httpx} hoặc \texttt{motor}.
+    \item \texttt{tests/test\_alert\_engine.py} (24 test):
+    kiểm thử bộ đánh giá luật thuần Python trong
+    \texttt{alert\_engine/evaluator/rule\_engine.py}.
+    Các trường hợp kiểm thử bao gồm một số toán tử so sánh,
+    hai toán tử \texttt{crosses\_above} và
+    \texttt{crosses\_below} với dữ liệu nến trước,
+    giá trị rỗng và toán tử không hợp lệ; kết hợp điều kiện
+    bằng \texttt{AND}/\texttt{OR}; lọc luật theo coin,
+    khung thời gian và trạng thái kích hoạt. File cũng kiểm
+    tra tính hợp lệ của dữ liệu luật, bao gồm mẫu nến,
+    địa chỉ email, URL webhook và giới hạn thời gian cooldown.
+
+    \item \texttt{tests/test\_alert\_api.py} (13 test):
+    kiểm thử các endpoint của \texttt{alert-api} bằng
+    \texttt{TestClient} của FastAPI, trong đó MongoDB
+    được thay thế bằng đối tượng giả. Các trường hợp
+    kiểm thử bao gồm kiểm tra trạng thái hoạt động của API,
+    tạo luật, kiểm tra mã phản hồi khi thiếu header người dùng
+    hoặc dữ liệu không hợp lệ, chuẩn hóa symbol, liệt kê luật
+    và xử lý yêu cầu gửi thông báo cho luật không tồn tại.
+    File tự động bỏ qua nếu môi trường chưa cài các thư viện
+    \texttt{fastapi}, \texttt{httpx} hoặc \texttt{motor}.
 \end{itemize}
-Chạy lại trên máy cá nhân (Python 3.12, cài đúng phiên bản trong \texttt{requirements.txt}: \texttt{fastapi 0.111.0}, \texttt{pydantic 2.7.0}, \texttt{motor 3.4.0}, \texttt{pymongo 4.6.1}), cả 37 test đều qua. Cần cài đúng \texttt{pymongo 4.6.1}: với bản \texttt{pymongo} mới nhất, \texttt{motor 3.4.0} không import được và 13 test API báo lỗi. Hai giới hạn của bộ test này: hàm so luật được test (\texttt{alert\_engine/evaluator/rule\_engine.py}) không được dịch vụ nào gọi, vì khi chạy thật luật được so bên trong job Spark (mục~3.6), nên các test này không kiểm phần so luật đang chạy thật; và alert-consumer cùng dịch vụ gửi thông báo chưa có test tự động, chỉ được kiểm khi chạy cùng cả hệ thống ở mục~4.5 và 4.6.
+
+Khi chạy trên máy cá nhân với Python 3.12 và các phiên bản
+thư viện được ghim trong \texttt{requirements.txt}
+(\texttt{fastapi 0.111.0}, \texttt{httpx 0.27.0},
+\texttt{pydantic 2.7.0}, \texttt{motor 3.4.0} và
+\texttt{pymongo 4.6.1}), cả 37 test đều vượt qua.
+Cần sử dụng đúng phiên bản \texttt{pymongo 4.6.1}
+để tương thích với \texttt{motor 3.4.0} trong môi trường
+kiểm thử; việc sử dụng phiên bản PyMongo mới hơn
+đã gây lỗi import Motor và khiến các test API không chạy được.
+
+Bộ kiểm thử có hai giới hạn chính. Thứ nhất,
+24 test trong \texttt{test\_alert\_engine.py} kiểm tra
+bộ đánh giá luật thuần Python trong
+\texttt{rule\_engine.py}, không phải hàm đánh giá luật
+được sử dụng trong job Spark. Khi hệ thống chạy thực tế,
+việc đánh giá luật được thực hiện bởi hàm
+\texttt{evaluate\_alerts()} trong
+\texttt{unified\_streaming.py} (mục~3.6).
+Do đó, các test này chưa kiểm chứng trực tiếp logic
+đánh giá luật trong luồng xử lý Spark. Thứ hai,
+\texttt{alert-consumer} và \texttt{notification-service}
+chưa có bộ kiểm thử tự động riêng; hai thành phần này
+được kiểm tra thông qua quá trình chạy tích hợp toàn hệ thống
+tại mục~4.5 và mục~4.6.

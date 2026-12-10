@@ -244,13 +244,28 @@ Dữ liệu lịch sử nạp thẳng vào Delta, không đi qua Kafka và job s
 \end{figure}
 
 \section{Cảnh báo}
-Phần cảnh báo gồm ba dịch vụ trong \texttt{alert\_engine/}, cùng một image: alert-api (FastAPI, cổng 8000), alert-consumer và notification-service (FastAPI, cổng 8001). Việc đánh giá luật nằm trong job Spark (hàm \texttt{evaluate\_alerts} trong \texttt{unified\_streaming.py}).
+Phần cảnh báo gồm ba dịch vụ trong thư mục \texttt{alert\_engine/}, được xây dựng từ cùng một Dockerfile: \texttt{alert-api}, \texttt{alert-consumer} và \texttt{notification-service}. Trong đó, \texttt{alert-api} là ứng dụng FastAPI cung cấp API quản lý luật cảnh báo và tiếp nhận yêu cầu gửi thông báo (cổng 8000);
+\texttt{alert-consumer} là dịch vụ chạy nền, đọc các sự kiện cảnh báo từ Kafka; \texttt{notification-service} là ứng dụng FastAPI thực hiện gửi email và webhook (cổng 8001). Việc đánh giá luật cảnh báo được thực hiện trong job Spark, thông qua hàm \texttt{evaluate\_alerts} trong file \texttt{unified\_streaming.py}.
 
-\paragraph{Luật cảnh báo.} Luật được tạo qua \texttt{POST /api/v1/rules/} (kèm header \texttt{X-User-Id}); API còn có các lệnh xem, sửa, xóa, bật/tắt và xem lịch sử của một luật. Mỗi luật có:
+\paragraph{Luật cảnh báo.} Luật cảnh báo được tạo thông qua API \texttt{POST /api/v1/rules/} (kèm header \texttt{X-User-Id}). API còn hỗ trợ các thao tác xem, chỉnh sửa, xóa, bật/tắt luật và xem lịch sử cảnh báo. Mỗi luật có các thuộc tính:
 \begin{itemize}
-    \item 1 đến 10 điều kiện, mỗi điều kiện gồm một trường (giá OHLC, khối lượng, \texttt{rsi\_14}, \texttt{macd}, \texttt{ma7}, \texttt{bb\_upper}, \texttt{vwap}, \texttt{volume\_ratio}, \texttt{candle\_pattern}...), một toán tử (\texttt{>}, \texttt{<}, \texttt{>=}, \texttt{<=}, \texttt{==}, \texttt{!=}, \texttt{crosses\_above}, \texttt{crosses\_below}) và một ngưỡng;
-    \item cách nối điều kiện \texttt{AND} hoặc \texttt{OR}, hành động \texttt{BUY}, \texttt{SELL} hoặc \texttt{WATCH};
-    \item thời gian cooldown từ 60 đến 86.400 giây (mặc định 300) và kênh nhận \texttt{email} và/hoặc \texttt{webhook}; API kiểm tra có địa chỉ email hoặc URL webhook tương ứng.
+    \item Từ 1 đến 10 điều kiện. Mỗi điều kiện gồm tên trường dữ liệu,
+    toán tử so sánh và giá trị ngưỡng. Các trường có thể sử dụng
+    bao gồm giá đóng cửa (\texttt{close}), RSI (\texttt{rsi\_14}),
+    MACD (\texttt{macd}), đường trung bình (\texttt{ma7},
+    \texttt{ma25}), dải Bollinger (\texttt{bb\_upper},
+    \texttt{bb\_lower}), VWAP (\texttt{vwap}), tỷ lệ khối lượng
+    (\texttt{volume\_ratio}) và mẫu hình nến
+    (\texttt{candle\_pattern}).
+    \item Cách kết hợp các điều kiện bằng \texttt{AND} hoặc
+    \texttt{OR}, cùng hành động tương ứng là \texttt{BUY},
+    \texttt{SELL} hoặc \texttt{WATCH}.
+    \item Thời gian chờ giữa hai lần kích hoạt liên tiếp
+    (\textit{cooldown}) từ 60 đến 86.400 giây, mặc định
+    là 300 giây. Người dùng có thể chọn kênh nhận thông báo
+    qua \texttt{email}, \texttt{webhook} hoặc cả hai.
+    API kiểm tra địa chỉ email hoặc URL webhook tương ứng
+    khi tạo luật.
 \end{itemize}
 
 Ví dụ một luật mẫu do \texttt{scripts/seed\_data.py} nạp sẵn:
@@ -262,17 +277,81 @@ Ví dụ một luật mẫu do \texttt{scripts/seed\_data.py} nạp sẵn:
   "notification_channels": ["email"], "cooldown_seconds": 300, "is_active": true }
 \end{lstlisting}
 
-\paragraph{Đánh giá trong Spark.} Mỗi batch, sau khi ghi Gold, Spark đọc các luật đang bật từ MongoDB và ghép với nến Gold mới theo (\texttt{symbol}, \texttt{timeframe}). Toán tử \texttt{crosses\_above}/\texttt{crosses\_below} so giá trị hiện tại với giá trị của nến trước trong cùng khung. Spark bỏ các luật còn trong cooldown, và nếu một luật thỏa ở nhiều nến trong batch thì chỉ giữ nến mới nhất. Nến lấy bù (trước thời điểm job khởi động) vẫn được ghi vào Gold nhưng không được đánh giá, để không gửi cảnh báo cho dữ liệu cũ. Cảnh báo được ghi vào Kafka \texttt{alert-events}, Delta \texttt{gold/alert\_events}, MongoDB \texttt{alert\_events}; sau đó Spark cập nhật \texttt{last\_triggered\_at} và \texttt{trigger\_count} của luật.
+\paragraph{Đánh giá luật trong Spark.}
+Sau khi ghi dữ liệu Gold, mỗi batch Spark đọc các luật đang bật
+từ MongoDB và ghép với dữ liệu nến Gold theo \texttt{symbol}
+và \texttt{timeframe}. Các điều kiện được đánh giá bằng cách
+so sánh giá trị hiện tại với ngưỡng đã cấu hình. Với các toán tử
+\texttt{crosses\_above} và \texttt{crosses\_below}, Spark so sánh
+giá trị của nến hiện tại với nến trước đó trong cùng khung thời gian.
+Việc so sánh này được hỗ trợ cho các trường \texttt{close},
+\texttt{rsi\_14}, \texttt{macd} và \texttt{macd\_signal}.
+Spark loại bỏ các luật vẫn còn trong thời gian cooldown.
+Nếu một luật thỏa mãn trên nhiều nến trong cùng batch, hệ thống
+chỉ giữ kết quả tương ứng với nến mới nhất. Các nến được lấy bù
+trước thời điểm job khởi động vẫn được ghi vào Gold nhưng không
+được đưa vào bước đánh giá cảnh báo, nhằm tránh phát sinh cảnh báo
+cho dữ liệu cũ.
 
-\paragraph{Gửi thông báo.} alert-consumer đọc topic \texttt{alert-events} (consumer group \texttt{alert-\allowbreak consumer-\allowbreak group}, tự commit offset sau khi xử lý) và gọi \texttt{POST /api/\allowbreak v1/\allowbreak notifications/\allowbreak dispatch} của alert-api. Gọi lỗi thì thử lại tối đa 3 lần, chờ 2, rồi 4 giây; vẫn lỗi thì ghi sự kiện vào file dead-letter trên volume \texttt{alert-consumer-dlq} để xem lại. alert-api tra kênh nhận của luật và chuyển sang notification-service:
+Các cảnh báo sau khi được tạo sẽ được ghi vào Kafka topic
+\texttt{alert-events}, bảng Delta \texttt{gold/alert\_events}
+và collection MongoDB \texttt{alert\_events}. Đồng thời,
+Spark cập nhật thời điểm kích hoạt gần nhất
+(\texttt{last\_triggered\_at}) và số lần kích hoạt
+(\texttt{trigger\_count}) của luật tương ứng.
+
+\paragraph{Gửi thông báo.}
+\texttt{alert-consumer} đọc các sự kiện từ topic
+\texttt{alert-events} bằng consumer group
+\texttt{alert-consumer-group}. Consumer tắt chế độ tự động
+commit offset và chỉ commit sau khi xử lý sự kiện.
+Khi gọi API thất bại, hệ thống thử lại tối đa 3 lần
+(gồm lần gọi đầu tiên và 2 lần thử lại), với thời gian chờ
+lần lượt là 2 và 4 giây. Nếu vẫn thất bại, sự kiện được ghi
+vào file dead-letter trên volume
+\texttt{alert-consumer-dlq} để kiểm tra và xử lý sau.
+Sau khi nhận sự kiện, \texttt{alert-consumer} gọi
+\texttt{POST /api/v1/notifications/dispatch} của
+\texttt{alert-api}. Dịch vụ này tra cứu kênh nhận được
+cấu hình trong luật và chuyển yêu cầu tới
+\texttt{notification-service}:
 \begin{itemize}
-    \item \textbf{Email:} gửi qua SMTP có TLS (cấu hình \texttt{SMTP\_HOST}, \texttt{SMTP\_USER}, \texttt{SMTP\_PASSWORD} trong \texttt{.env}), nội dung HTML gồm giá, chỉ báo và hành động.
-    \item \textbf{Webhook:} gửi JSON tới URL của luật, thời gian chờ 10 giây; nếu luật có \texttt{webhook\_secret} thì kèm chữ ký HMAC-SHA256 ở header \texttt{X-Crypto-Signature}.
+    \item \textbf{Email:} gửi qua SMTP sử dụng STARTTLS
+    (cấu hình \texttt{SMTP\_HOST}, \texttt{SMTP\_USER},
+    \texttt{SMTP\_PASSWORD} trong \texttt{.env}).
+    Nội dung email dạng HTML gồm giá, các chỉ báo và hành động
+    cảnh báo.
+    \item \textbf{Webhook:} gửi dữ liệu JSON tới URL được
+    cấu hình trong luật, với thời gian chờ 10 giây.
+    Nếu luật có \texttt{webhook\_secret}, hệ thống tạo chữ ký
+    HMAC-SHA256 và gửi kèm trong header
+    \texttt{X-Crypto-Signature}.
 \end{itemize}
 
-\paragraph{Mỗi dữ liệu một nơi ghi.} Ban đầu alert-api cũng ghi \texttt{alert\_events} và tăng \texttt{trigger\_count} khi nhận cảnh báo, nên mỗi cảnh báo bị ghi hai lần (mục~4.6, bài học~6). Bản sửa (nhánh \texttt{fix/alert-double-count}, chưa merge vào nhánh chính lúc viết) bỏ phần ghi ở alert-api: Spark ghi lịch sử và cooldown vì chính nó cần cooldown để quyết định; alert-api chỉ gửi thông báo.
+\paragraph{Phân tách trách nhiệm ghi dữ liệu.}
+Ở phiên bản ban đầu, cả Spark và \texttt{alert-api} đều ghi
+sự kiện vào collection \texttt{alert\_events} và cập nhật
+\texttt{trigger\_count}, khiến mỗi cảnh báo bị ghi hai lần
+(mục~4.6, bài học~6). Bản sửa trong nhánh
+\texttt{fix/alert-double-count} loại bỏ thao tác ghi lịch sử
+và cập nhật bộ đếm khỏi \texttt{alert-api}. Theo đó, Spark
+chịu trách nhiệm ghi lịch sử cảnh báo và cập nhật thông tin
+cooldown của luật; \texttt{alert-api} chỉ tiếp nhận yêu cầu
+và thực hiện gửi thông báo.
 
-\paragraph{Hạn chế.} API nhận cả khung \texttt{1m}, \texttt{3m}, \texttt{30m}, nhưng Gold chỉ có 5 phút đến 1 ngày, nên luật ở các khung này không bao giờ kích hoạt. Nếu gửi email hoặc webhook lỗi, alert-api chỉ ghi log và vẫn trả thành công cho alert-consumer, nên thông báo đó không được gửi lại. Cảnh báo có thể lặp hoặc mất khi Spark chạy lại batch (bảng~\ref{tab:ghi-lai}). Tab tạo luật trên Dashboard mới là bản demo; luật được tạo qua API (trang Swagger \texttt{/docs}) hoặc script nạp mẫu.
+\paragraph{Hạn chế.}
+API chấp nhận các khung thời gian \texttt{1m}, \texttt{3m}
+và \texttt{30m}, nhưng dữ liệu Gold chỉ được tạo cho các
+khung từ 5 phút đến 1 ngày. Vì vậy, luật sử dụng các khung
+thời gian không có trong Gold sẽ không được kích hoạt.
+Nếu quá trình gửi email hoặc webhook thất bại,
+\texttt{alert-api} chỉ ghi log và vẫn trả về thành công
+cho \texttt{alert-consumer}, do đó consumer không thực hiện
+gửi lại thông báo. Ngoài ra, cảnh báo có thể bị lặp hoặc
+mất khi Spark chạy lại batch (bảng~\ref{tab:ghi-lai}).
+Tab tạo luật trên Dashboard hiện chỉ là bản demo;
+người dùng tạo luật thông qua API (trang Swagger
+\texttt{/docs}) hoặc script nạp dữ liệu mẫu.
 
 \section{Dashboard}
 \label{sec:dashboard}
