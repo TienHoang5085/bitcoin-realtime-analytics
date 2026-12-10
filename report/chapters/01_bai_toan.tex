@@ -14,7 +14,7 @@ Thị trường tiền mã hóa giao dịch liên tục 24/7 và giá thay đổ
 \end{itemize}
 
 \section{Mức độ phù hợp với dữ liệu lớn}
-Bảng~\ref{tab:5v} đối chiếu bài toán với năm đặc trưng của dữ liệu lớn. Các con số là số đo trên hệ thống chạy thật, không phải ước lượng.
+Bảng~\ref{tab:5v} đối chiếu bài toán với năm đặc trưng của dữ liệu lớn. Các số liệu được ghi nhận từ hệ thống chạy thực tế hoặc ước tính dựa trên kết quả đo.
 
 \begin{table}[H]
 \centering
@@ -25,7 +25,7 @@ Bảng~\ref{tab:5v} đối chiếu bài toán với năm đặc trưng của d�
 \toprule
 \textbf{Đặc trưng} & \textbf{Biểu hiện trong hệ thống} \\
 \midrule
-Volume   & Luồng nến OHLCV của 5 coin khoảng 216 nghìn message mỗi ngày, tầng Bronze khoảng 20 MB mỗi ngày. Toàn bộ luồng WebSocket (nến, giao dịch, sổ lệnh) đạt khoảng 2.200 message/giây (đo ngày 3/12, 14:29--15:18 UTC), Kafka lưu ước khoảng 9 GB mỗi ngày; luồng giao dịch và sổ lệnh hiện chưa được Spark xử lý. Dữ liệu lịch sử nạp cho phân tích batch: 2.628.000 nến 1 phút. \\
+Volume   & Luồng WebSocket OHLCV của 5 coin nhận khoảng 216.000 message mỗi ngày, tương ứng với tần suất cập nhật khoảng 2 giây/lần cho mỗi coin. Đây là số lần cập nhật dữ liệu, không phải số nến hoàn chỉnh. Mỗi nến 1 phút có khoảng 30 bản cập nhật, trong đó chỉ bản cuối cùng (\texttt{is\_closed = true}) đánh dấu nến đã hoàn tất. Tầng Bronze lưu cả các bản cập nhật này, với dung lượng khoảng 20 MB mỗi ngày. Toàn bộ luồng WebSocket (nến, giao dịch, sổ lệnh) đạt khoảng 2.200 message/giây (đo ngày 3/12, 14:29--15:18 UTC), tương ứng dung lượng Kafka ước tính khoảng 9 GB mỗi ngày. Dữ liệu lịch sử phục vụ phân tích batch gồm 2.628.000 nến 1 phút. \\
 Velocity & Nến được cập nhật mỗi 1--2 giây. Độ trễ từ lúc nến 5 phút đóng đến khi Gold khung này tính xong có trung vị 133 giây, lớn nhất 140 giây. \\
 Variety  & Ba loại message từ WebSocket (kline, trade, bookTicker) và dữ liệu lịch sử từ REST, khác nhau về cấu trúc và tần suất; kết quả lưu ở hai dạng là bảng Delta trên MinIO và document trong MongoDB. \\
 Veracity & Dữ liệu đầu ra chính xác: chỉ giữ nến đã đóng, mỗi nến đúng một dòng, nến thiếu khi mất kết nối được lấy bù qua REST. Silver đạt 18.816 / 18.816 nến, không trùng, không thiếu; qua 3 sự cố mất kết nối, số nến mất là 0. Cách xử lý ở các chương 3 và 4. \\
