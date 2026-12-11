@@ -238,3 +238,25 @@ class TestDispatchNotification:
         }
         resp = client.post("/api/v1/notifications/dispatch", json=payload)
         assert resp.status_code == 404
+
+    def test_dispatch_only_notifies(self, client, sample_alert_rule, sample_alert_event):
+        """Spark already stored the event and the trigger stats: the API must not repeat it."""
+        rules, events = MagicMock(), MagicMock()
+        rules.find_one = AsyncMock(return_value={**sample_alert_rule, "notification_channels": ["webhook"]})
+        rules.update_one = AsyncMock()
+        events.insert_one = AsyncMock()
+        client.app.state.db = {"alert_rules": rules, "alert_events": events}
+
+        notifier = AsyncMock()
+        notifier.__aenter__.return_value = notifier
+        notifier.post.return_value = MagicMock(status_code=200)
+        payload = {**sample_alert_event, "triggered_at": "2024-01-15T12:05:00+00:00"}
+        with patch("httpx.AsyncClient", return_value=notifier):
+            resp = client.post("/api/v1/notifications/dispatch", json=payload)
+
+        assert resp.status_code == 200
+        events.insert_one.assert_not_called()
+        rules.update_one.assert_not_called()
+        notifier.post.assert_awaited_once()
+        assert notifier.post.await_args.args[0].endswith("/notify/webhook")
+        assert notifier.post.await_args.kwargs["json"]["event"]["alert_id"] == "alert-uuid-001"
